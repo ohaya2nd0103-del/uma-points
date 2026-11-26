@@ -1,5 +1,5 @@
 const PREFIX = 'uma-points-' + new URL(self.registration.scope).pathname + '-';
-const CACHE = PREFIX + 'v5-20261108-clean-copy-1';
+const CACHE = PREFIX + 'v6-20261126-ios-redesign-1';
 const ASSETS = ['./','./index.html','./styles.css','./app.js','./core.js','./storage.js','./catalog.js','./tickets.js','./game-calendar.js','./game-programs.js','./local-graded-programs.js','./manifest.webmanifest','./icon-192.png','./icon-512.png','./apple-touch-icon.png'];
 self.addEventListener('install',event => event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(ASSETS))));
 self.addEventListener('activate',event => event.waitUntil((async () => {

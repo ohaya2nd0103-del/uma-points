@@ -1,334 +1,2131 @@
 import { catalog } from './catalog.js';
 import { LocalStore } from './storage.js';
-import { TYPES,CATEGORIES,SURFACES,CLASSES,JUDGMENTS,METHODS,uid,jpDay,scopeKey,balance,allLines,scopeLines,scopeTickets,isLocked,isSettled,selectionText,allowedMethods,generate,preview,settlementDraft,payout,sum,dispatch,performances,metrics,classify,inPeriod } from './core.js';
-import { escapeHTML as h,paperHTML,pageCount,shareTicket } from './tickets.js';
-import { gameCalendar,gamePeriod,currentGamePeriod,filterPrograms,raceFromProgram,calendarMigration,gradeClass } from './game-calendar.js';
+import {
+  TYPES, CATEGORIES, SURFACES, CLASSES, JUDGMENTS, METHODS,
+  uid, jpDay, scopeKey, balance, allLines, scopeLines, scopeTickets,
+  isLocked, isSettled, selectionText, allowedMethods, generate, preview,
+  settlementDraft, payout, sum, dispatch, performances, metrics, classify, inPeriod
+} from './core.js';
+import { escapeHTML as h, paperHTML, pageCount, shareTicket } from './tickets.js';
+import {
+  gameCalendar, gamePeriod, currentGamePeriod, filterPrograms,
+  raceFromProgram, calendarMigration, gradeClass
+} from './game-calendar.js';
 
 const $ = selector => document.querySelector(selector);
-const main = $('#main'), dialog = $('#dialog');
-const pt = value => `${value.toLocaleString('ja-JP')} pt`;
-const rate = value => value == null ? '—' : `${value.toLocaleString('ja-JP',{maximumFractionDigits:1})}%`;
-const dateText = (value, zone='Asia/Tokyo') => value ? new Intl.DateTimeFormat('ja-JP',{timeZone:zone,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(value)) : '時刻未登録';
-const totalOf = lines => sum(lines.map(l=>l.stake));
-const titleOf = r => `${r.venue} ${r.number}R`;
-const scopeTitle = key => { const ticket = scopeTickets(state,key)[0]; return ticket?.kind==='win5'?'WIN5（5レース）':ticket?titleOf(ticket.races[0]):'レース'; };
-const routeLink = (route,text,css='text-button') => `<button class="${css}" data-route="${h(route)}">${text}</button>`;
-const optionList = (object,value,includeAll=false) => `${includeAll?'<option value="">すべて</option>':''}${Object.entries(object).map(([id,label])=>`<option value="${h(id)}" ${id===value?'selected':''}>${h(typeof label==='object'?label.name:label)}</option>`).join('')}`;
-const field = (label,name,type,value,extra='') => `<label class="field"><span>${label}</span><input name="${name}" type="${type}" value="${h(value)}" ${extra}></label>`;
-const row = (label,value) => `<div class="row"><span>${label}</span><span class="mono">${value}</span></div>`;
-const icons = {
- ticket:'<path d="M3 7h18v4a2 2 0 0 0 0 4v3H3v-3a2 2 0 0 0 0-4V7Z"/><path d="M15 8v2m0 3v2m0 2v1"/>',
- clock:'<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/>',
- list:'<rect x="4" y="3.5" width="16" height="17" rx="2"/><path d="M8 8h1m3 0h5M8 12h1m3 0h5M8 16h1m3 0h5"/>',
- chart:'<path d="M4 4v16h17M7 15l4-5 4 3 5-7"/>',
- gear:'<path d="m10 3-.7 2.4-2.5 1L4.6 6 3 9l1.7 1.8v2.5L3 15l1.6 3 2.2-.4 2.5 1 .7 2.4h4l.7-2.4 2.5-1 2.2.4 1.6-3-1.7-1.7v-2.5L21 9l-1.6-3-2.2.4-2.5-1L14 3h-4Z"/><circle cx="12" cy="12" r="3"/>',
- back:'<path d="m14 5-7 7 7 7"/>'
-};
-const icon = name => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${icons[name]}</svg>`;
-let state,store,ui={compose:null,history:{},analysis:{period:'all',anchor:jpDay(Date.now()),dimension:'category',balance:false,bars:false},checkout:null},toastTimer,dialogResolve,dialogHandler,saving=Promise.resolve(),animationTimer,animationContext,workerRegistration;
-let busy=false;
+const main = $('#main');
+const dialog = $('#dialog');
+const sheet = $('#sheet');
+const cartDock = $('#cart-dock');
+const offlineBanner = $('#offline-banner');
 
-function go(route) { if (location.hash.slice(1)===route) render(); else location.hash=route; }
-function toast(message) { clearTimeout(toastTimer);$('#toast').textContent=message;$('#toast').classList.add('show');toastTimer=setTimeout(()=>$('#toast').classList.remove('show'),4000); }
-function errorMessage(error) { const element=$('#page-error');if(element){element.textContent=error.message; element.hidden=false;}else toast(error.message || String(error)); }
-async function run(action,payload={},redraw=true) {
-  const result=await store.update(s=>{const result=dispatch(s,action,payload,Date.now(),catalog);if(action==='reset')calendarMigration(s);return result;});state=result.state;if(redraw)render();return result.result;
+const THEME_KEY = 'uma-points-theme';
+const STAKE_PRESETS = [100, 200, 300, 500, 1000, 2000, 3000, 5000];
+const DISTANCE_PRESETS = [1200, 1400, 1600, 1800, 2000, 2200, 2400];
+const COMMON_VENUES = [
+  '東京', '中山', '京都', '阪神', '中京', '新潟', '福島', '小倉', '札幌', '函館',
+  '大井', '川崎', '船橋', '浦和', '門別', '盛岡', '水沢', '金沢', '笠松', '名古屋', '園田', '姫路', '高知', '佐賀', '帯広'
+];
+const CONDITIONS = {
+  graded: '重賞すべて', grade1: 'GⅠ・JpnⅠ', grade2: 'GⅡ・JpnⅡ', grade3: 'GⅢ・JpnⅢ',
+  regional: '地方独自の重賞', '新馬': '新馬', '未勝利': '未勝利',
+  '1勝クラス': '1勝クラス', '2勝クラス': '2勝クラス', '3勝クラス': '3勝クラス', OP: 'オープン'
+};
+const DIMENSIONS = {
+  category: '競馬区分', kind: '券種', venue: '競馬場', surface: '馬場',
+  distance: '距離帯', grade: 'レース格', class: '競走条件', weekday: '曜日'
+};
+
+const pt = value => `${value.toLocaleString('ja-JP')} pt`;
+const signedPt = value => `${value > 0 ? '+' : ''}${value.toLocaleString('ja-JP')} pt`;
+const rate = value => value == null ? '—' : `${value.toLocaleString('ja-JP', { maximumFractionDigits: 1 })}%`;
+const dateText = (value, zone = 'Asia/Tokyo') => value
+  ? new Intl.DateTimeFormat('ja-JP', { timeZone: zone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(value))
+  : '時刻未登録';
+const totalOf = lines => sum(lines.map(l => l.stake));
+const titleOf = r => `${r.venue} ${r.number}R`;
+const scopeTitle = key => {
+  const ticket = scopeTickets(state, key)[0];
+  if (!ticket) return 'レース';
+  if (ticket.kind === 'win5') return 'WIN5（5レース）';
+  const r = ticket.races[0];
+  return r.name ? `${titleOf(r)} ${r.name}` : titleOf(r);
+};
+const scopeShortTitle = key => {
+  const ticket = scopeTickets(state, key)[0];
+  if (!ticket) return 'レース';
+  return ticket.kind === 'win5' ? 'WIN5（5レース）' : titleOf(ticket.races[0]);
+};
+const scopeRaceName = key => {
+  const ticket = scopeTickets(state, key)[0];
+  if (!ticket || ticket.kind === 'win5') return '';
+  return ticket.races[0]?.name || '';
+};
+const routeLink = (route, text, css = 'btn-ghost') => `<button type="button" class="${css}" data-route="${h(route)}">${text}</button>`;
+const optionList = (object, value, includeAll = false) =>
+  `${includeAll ? '<option value="">すべて</option>' : ''}${Object.entries(object).map(([id, label]) => `<option value="${h(id)}" ${id === value ? 'selected' : ''}>${h(typeof label === 'object' ? label.name : label)}</option>`).join('')}`;
+const field = (label, name, type, value, extra = '') =>
+  `<label class="field"><span>${label}</span><input name="${name}" type="${type}" value="${h(value)}" ${extra}></label>`;
+const kvRow = (label, value, valueClass = '') =>
+  `<div class="kv-row"><span>${label}</span><span class="mono ${valueClass}">${value}</span></div>`;
+
+const icons = {
+  ticket: '<path d="M3 7.5h18v3.2a1.8 1.8 0 0 0 0 3.6v3.2H3v-3.2a1.8 1.8 0 0 0 0-3.6V7.5Z"/><path d="M15 8v1.8m0 2.6v1.8m0 2.6v1"/>',
+  clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
+  list: '<rect x="4" y="3.5" width="16" height="17" rx="2.5"/><path d="M8 8.5h1m3 0h4.5M8 12.2h1m3 0h4.5M8 15.9h1m3 0h4.5"/>',
+  chart: '<path d="M4 19.5h16"/><path d="M6.5 15l3.5-4.5 3.5 2.5 4.5-6.5"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>',
+  back: '<path d="m15 5-7 7 7 7"/>',
+  prev: '<path d="m14 6-6 6 6 6"/>',
+  next: '<path d="m10 6 6 6-6 6"/>',
+  search: '<circle cx="11" cy="11" r="6.5"/><path d="m16 16 4 4"/>',
+  filter: '<path d="M4 6h16M7 12h10M10 18h4"/>',
+  close: '<path d="M6 6l12 12M18 6 6 18"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+  calendar: '<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M8 3.5V6.5M16 3.5V6.5M3.5 9.5h17"/>',
+  trash: '<path d="M4.5 6.5h15M9.5 4h5M7 6.5l.8 12a1.5 1.5 0 0 0 1.5 1.4h5.4a1.5 1.5 0 0 0 1.5-1.4l.8-12"/>',
+  cart: '<circle cx="9.5" cy="19" r="1.4"/><circle cx="17" cy="19" r="1.4"/><path d="M3.5 5h2.4l2.1 10h9.8l2-7.2H6.5"/>',
+  trophy: '<path d="M7 4.5h10v4a5 5 0 0 1-10 0v-4Z"/><path d="M7 6H4.5v2A2.5 2.5 0 0 0 7 10.5M17 6h2.5v2A2.5 2.5 0 0 1 17 10.5M12 13.5V18M8.5 19.5h7"/>'
+};
+const icon = (name, cls = '') => `<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true">${icons[name]}</svg>`;
+
+let state, store;
+let ui = {
+  compose: null,
+  raceSearch: '',
+  history: { search: '', status: '', outcome: '', kind: '', venue: '', from: '', to: '' },
+  analysis: { period: 'all', anchor: jpDay(Date.now()), dimension: 'category', balance: false, bars: false },
+  checkout: null,
+  editRace: null,
+  editDirty: false,
+  navStack: [],
+  currentHash: 'races'
+};
+let toastTimer, dialogResolve, sheetHandler, saving = Promise.resolve(), animationTimer, animationContext, workerRegistration;
+let busy = false;
+let composingIME = false;
+
+/* ==========================================================================
+   Theme Management (Light / Dark / System — Stored outside IndexedDB)
+   ========================================================================== */
+
+function getTheme() {
+  try {
+    const saved = localStorage.getItem(THEME_KEY);
+    return ['auto', 'light', 'dark'].includes(saved) ? saved : 'auto';
+  } catch { return 'auto'; }
 }
-function warning() { return balance(state)<100?'<p class="warning">ポイント不足</p>':''; }
+
+function applyTheme(mode = getTheme()) {
+  const root = document.documentElement;
+  if (mode === 'auto') root.removeAttribute('data-theme');
+  else root.setAttribute('data-theme', mode);
+  const dark = mode === 'dark' || (mode === 'auto' && matchMedia('(prefers-color-scheme: dark)').matches);
+  const meta = $('#meta-theme-color');
+  if (meta) meta.setAttribute('content', dark ? '#0d100e' : '#f5f6f4');
+}
+
+function setTheme(mode) {
+  try { localStorage.setItem(THEME_KEY, mode); } catch {}
+  applyTheme(mode);
+}
+
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => {
+  if (getTheme() === 'auto') applyTheme('auto');
+});
+applyTheme();
+
+/* ==========================================================================
+   Navigation & UI Helpers
+   ========================================================================== */
+
+const ROOT_PAGES = new Set(['races', 'purchased', 'history', 'analysis', 'settings']);
+
+function currentRoute() {
+  const [page = 'races', encoded = ''] = (location.hash.slice(1) || 'races').split('/');
+  let id = '';
+  try { id = decodeURIComponent(encoded); } catch {}
+  return { page, id };
+}
+
+function clearToast() {
+  clearTimeout(toastTimer);
+  $('#toast')?.classList.remove('show');
+}
+
+function go(route, { replace = false } = {}) {
+  clearToast();
+  const prev = location.hash.slice(1) || 'races';
+  if (prev === route) { render(); return; }
+  const nextPage = route.split('/')[0];
+  if (ROOT_PAGES.has(nextPage)) {
+    ui.navStack = [];
+  } else if (!replace && prev) {
+    ui.navStack.push(prev);
+    if (ui.navStack.length > 20) ui.navStack.shift();
+  }
+  location.hash = route;
+}
+
+async function goBack(fallback = 'races') {
+  if (currentRoute().page === 'editor' && ui.editDirty) {
+    const ok = await ask('入力内容を破棄しますか？', '保存していない変更内容は失われます。', '破棄して戻る', true);
+    if (!ok) return;
+    ui.editDirty = false;
+  }
+  const prev = ui.navStack.pop();
+  const target = prev && prev !== (location.hash.slice(1) || 'races') ? prev : fallback;
+  location.hash = target;
+}
+
+function toast(message) {
+  clearTimeout(toastTimer);
+  const el = $('#toast');
+  el.textContent = message;
+  el.classList.add('show');
+  toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+}
+
+function errorMessage(error) {
+  const element = $('#page-error');
+  if (element) {
+    element.textContent = error.message || String(error);
+    element.hidden = false;
+    element.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  } else {
+    toast(error.message || String(error));
+  }
+}
+
+async function run(action, payload = {}, redraw = true) {
+  const result = await store.update(s => {
+    const res = dispatch(s, action, payload, Date.now(), catalog);
+    if (action === 'reset') calendarMigration(s);
+    return res;
+  });
+  state = result.state;
+  if (redraw) render();
+  return result.result;
+}
+
+function warning() {
+  return balance(state) < 100
+    ? '<div class="alert-banner danger" role="alert">保有ポイントが100 pt未満のため購入できません</div>'
+    : '';
+}
 function errorBox() { return '<p id="page-error" class="error" role="alert" hidden></p>'; }
-function empty(title,_body,action='') { return `<div class="empty"><strong>${title}</strong>${action?`<div class="actions">${action}</div>`:''}</div>`; }
-function currentRoute() { const [page='races',encoded='']=(location.hash.slice(1)||'races').split('/');let id='';try{id=decodeURIComponent(encoded);}catch{}return {page,id}; }
-function header(title,back='') {
-  $('#header').innerHTML=`${back?routeLink(back,`${icon('back')}<span>戻る</span>`,'back'):''}<h1>${h(title)}</h1><button class="balance ${balance(state)<0?'danger':''}" data-route="points" aria-label="保有ポイント ${pt(balance(state))}。増減履歴を開く"><small>保有ポイント</small>${pt(balance(state))}</button>`;
+function empty(title, body = '', action = '') {
+  return `<div class="empty-state"><strong>${title}</strong>${body ? `<p>${body}</p>` : ''}${action ? `<div class="empty-action">${action}</div>` : ''}</div>`;
 }
+
+function header(title, back = '') {
+  const hdr = $('#header');
+  const isRoot = !back;
+  hdr.classList.toggle('is-root', isRoot);
+  const bal = balance(state);
+  hdr.innerHTML = `${back ? `<button type="button" class="back" data-action="back" data-fallback="${h(back)}" aria-label="戻る">${icon('back')}<span>戻る</span></button>` : ''}<h1>${h(title)}</h1><button type="button" class="balance ${bal < 0 ? 'danger' : ''}" data-route="points" aria-label="保有ポイント ${pt(bal)}。増減履歴を開く"><small>残高</small>${pt(bal)}</button>`;
+}
+
+function updateChrome(page) {
+  const unsettledCount = purchasedScopes(false).length;
+  const active = {
+    race: 'races', program: 'races', dates: 'races', editor: 'races', compose: 'races',
+    win5: 'races', cart: 'races', checkout: 'races',
+    scope: ui.navStack.some(r => r.startsWith('history')) ? 'history' : 'purchased',
+    ticket: ui.navStack.some(r => r.startsWith('history')) ? 'history' : 'purchased',
+    settle: 'purchased', machine: 'purchased',
+    points: ui.navStack[0]?.split('/')[0] || 'races'
+  }[page] || page;
+
+  const tabs = [
+    ['purchased', '購入済み', 'ticket', unsettledCount],
+    ['history', '履歴', 'clock', 0],
+    ['races', 'レース', 'list', 0],
+    ['analysis', '分析', 'chart', 0],
+    ['settings', '設定', 'gear', 0]
+  ];
+  $('#tabs').innerHTML = tabs.map(([route, label, name, badge]) =>
+    `<button type="button" data-route="${route}" class="${route === 'races' ? 'center' : ''}" ${active === route ? 'aria-current="page"' : ''}><span class="tab-icon-wrap">${icon(name)}${badge ? `<span class="tab-badge" aria-label="${badge}件未精算">${badge > 99 ? '99+' : badge}</span>` : ''}</span><span>${label}</span></button>`
+  ).join('');
+
+  const hideDockPages = new Set(['compose', 'win5', 'cart', 'checkout', 'settle', 'machine', 'editor']);
+  const showDock = state.drafts.length > 0 && !hideDockPages.has(page);
+  if (showDock) {
+    const p = preview(state, Date.now());
+    cartDock.innerHTML = `<button type="button" class="cart-dock-btn" data-route="cart"><span class="dock-left">${icon('cart', 'sm')}<span class="dock-count">${state.drafts.length}点</span><span>購入予定を確認</span></span><span class="mono">${pt(p.total)} ›</span></button>`;
+    cartDock.hidden = false;
+  } else {
+    cartDock.hidden = true;
+    cartDock.innerHTML = '';
+  }
+
+  const stickyPages = new Set(['compose', 'win5', 'cart', 'checkout', 'settle']);
+  document.body.classList.toggle('has-cart-dock', showDock);
+  document.body.classList.toggle('has-sticky-bar', stickyPages.has(page));
+}
+
 function render() {
-  if(!state)return;
-  clearTimeout(animationTimer);animationTimer=null;
-  const {page,id}=currentRoute();
-  const active={race:'races',program:'races',dates:'races',editor:'races',compose:'races',win5:'races',cart:'races',checkout:'races',scope:'purchased',ticket:'purchased',settle:'purchased',points:'settings',machine:'purchased'}[page]||page;
-  $('#tabs').innerHTML=[['purchased','購入済み','ticket'],['history','履歴','clock'],['races','レース','list'],['analysis','分析','chart'],['settings','設定','gear']].map(([route,label,name])=>`<button data-route="${route}" class="${route==='races'?'center':''}" ${active===route?'aria-current="page"':''}>${icon(name)}<span>${label}</span></button>`).join('');
-  const pages={races:renderRaces,dates:renderDateRaces,program:()=>renderProgram(id),race:()=>renderRace(id),editor:()=>renderEditor(id),compose:()=>renderCompose(id),win5:renderWin5,cart:renderCart,checkout:renderCheckout,purchased:renderPurchased,scope:()=>renderScope(id),ticket:()=>renderTicket(id),settle:()=>renderSettlement(id),history:renderHistory,analysis:renderAnalysis,settings:renderSettings,points:renderPoints,machine:renderMachine};
-  try {(pages[page]||renderRaces)();bindHold();}catch(error){header('読み込みエラー','races');main.innerHTML=`<div class="section"><p class="error">${h(error.message)}</p>${routeLink('races','レースへ戻る','secondary')}</div>`;}
+  if (!state) return;
+  clearTimeout(animationTimer);
+  animationTimer = null;
+  const { page, id } = currentRoute();
+  ui.currentHash = location.hash.slice(1) || 'races';
+  if (page !== 'editor') ui.editDirty = false;
+  updateChrome(page);
+  const pages = {
+    races: renderRaces, dates: renderDateRaces, program: () => renderProgram(id),
+    race: () => renderRace(id), editor: () => renderEditor(id), compose: () => renderCompose(id),
+    win5: renderWin5, cart: renderCart, checkout: renderCheckout, purchased: renderPurchased,
+    scope: () => renderScope(id), ticket: () => renderTicket(id), settle: () => renderSettlement(id),
+    history: renderHistory, analysis: renderAnalysis, settings: renderSettings,
+    points: renderPoints, machine: renderMachine
+  };
+  try {
+    (pages[page] || renderRaces)();
+    bindHold();
+  } catch (error) {
+    header('読み込みエラー', 'races');
+    main.innerHTML = `<div class="group group-pad"><p class="error">${h(error.message)}</p><div class="stack" style="margin-top:12px">${routeLink('races', 'レースへ戻る', 'btn-secondary full')}</div></div>`;
+  }
 }
-function gradeBadge(grade) {return grade?`<span class="grade-badge ${gradeClass(grade)}">${h(grade)}</span>`:'';}
-function originOf(r) {return r.calendarOrigin||r.gameOrigin;}
+
+/* ==========================================================================
+   Shared Row Renderers
+   ========================================================================== */
+
+function gradeBadge(grade) {
+  return grade ? `<span class="grade-badge ${gradeClass(grade)}">${h(grade)}</span>` : '';
+}
+function originOf(r) { return r.calendarOrigin || r.gameOrigin; }
+
 function raceRow(r) {
-  return `<button class="race ${gradeClass(r.grade)}" data-route="race/${h(r.id)}"><span class="race-number">${r.number}R</span><span class="race-info"><strong>${h(r.name||titleOf(r))}</strong>${gradeBadge(r.grade)}<small>${h(r.venue)} · ${h(SURFACES[r.surface])}${r.distance?` ${r.distance}m`:''}${r.runners?` · ${r.runners}頭`:''}</small></span><span class="race-status">${isSettled(state,r.id)?'精算済み':'購入可能'}</span><span class="chevron">›</span></button>`;
+  const gCls = gradeClass(r.grade);
+  const settled = isSettled(state, r.id);
+  return `<button type="button" class="race-row ${gCls ? `is-graded ${gCls}` : ''}" data-route="race/${h(r.id)}"><span class="race-num">${r.number}R</span><span class="race-info"><span class="race-name-line">${gradeBadge(r.grade)}<strong class="race-name">${h(r.name || titleOf(r))}</strong></span><span class="race-meta">${h(r.venue)} · ${h(SURFACES[r.surface])}${r.distance ? ` ${r.distance}m` : ''}${r.runners ? ` · ${r.runners}頭` : ''}</span></span><span class="race-tail"><span class="status-pill ${settled ? '' : 'positive'}">${settled ? '精算済' : '購入可'}</span><span class="chevron" aria-hidden="true">›</span></span></button>`;
 }
+
 function programRow(program) {
-  const badge=gradeBadge(program.grade)||`<span class="class-badge">${h({'新馬':'新馬','未勝利':'未勝利','1勝クラス':'1勝','2勝クラス':'2勝','3勝クラス':'3勝','OP':'OP'}[program.condition])}</span>`;
-  return `<button class="race program-row ${gradeClass(program.grade)}" data-route="program/${h(program.id)}">${badge}<span class="race-info"><strong>${h(program.name)}</strong><small>${program.category==='local'?'地方 · ':''}${h(program.venue)} · ${h(program.age)} · ${h(SURFACES[program.surface])} ${program.distance}m${program.symbols.length?' · '+h(program.symbols.join('・')):''}</small></span><span class="chevron">›</span></button>`;
+  const gCls = gradeClass(program.grade);
+  const badge = gradeBadge(program.grade) || `<span class="class-badge">${h({ '新馬': '新馬', '未勝利': '未勝利', '1勝クラス': '1勝', '2勝クラス': '2勝', '3勝クラス': '3勝', OP: 'OP' }[program.condition] || program.condition)}</span>`;
+  return `<button type="button" class="race-row ${gCls ? `is-graded ${gCls}` : ''}" data-route="program/${h(program.id)}">${badge}<span class="race-info"><strong class="race-name">${h(program.name)}</strong><span class="race-meta">${program.category === 'local' ? '地方 · ' : ''}${h(program.venue)} · ${h(program.age)} · ${h(SURFACES[program.surface])} ${program.distance}m${program.symbols.length ? ' · ' + h(program.symbols.join('・')) : ''}</span></span><span class="chevron" aria-hidden="true">›</span></button>`;
 }
+
+/* ==========================================================================
+   1. Races Screen (Annual Calendar + Instant Search + Bottom Sheet Filter)
+   ========================================================================== */
+
+function getQuickMode(p) {
+  if (p.gameCondition === 'graded' && !p.gameCategory) return 'graded';
+  if (p.gameCategory === 'central' && !p.gameCondition) return 'central';
+  if (p.gameCategory === 'local' && !p.gameCondition) return 'local';
+  if (!p.gameCategory && !p.gameCondition) return 'all';
+  return 'custom';
+}
+
+function activeRaceFilterCount(p) {
+  let n = 0;
+  if (p.gameCategory) n++;
+  if (p.gameVenue) n++;
+  if (p.gameCondition) n++;
+  return n;
+}
+
+function renderRacesListHTML() {
+  const p = state.preferences;
+  const period = gamePeriod(p.gameMonth, p.gameWeek);
+  const q = ui.raceSearch.trim();
+  const programs = filterPrograms({
+    month: period.month, week: period.week,
+    category: p.gameCategory, venue: p.gameVenue, condition: p.gameCondition, search: q
+  });
+  const graded = programs.filter(r => r.class === 'graded');
+  const others = programs.filter(r => r.class !== 'graded');
+
+  if (!programs.length) {
+    return `<div class="group">${empty('該当するレースはありません', q ? `「${h(q)}」に一致するレースが${period.label}に見つかりません。` : '月・週・クラス・競馬場の条件を変更してください。', '<button type="button" class="btn-secondary btn-sm" data-action="race-filter-reset">条件をリセット</button>')}</div>`;
+  }
+
+  let html = '';
+  if (graded.length) {
+    html += `<div class="block"><div class="section-header"><h2>今週の重賞<span class="count">${graded.length}</span></h2></div><div class="group">${graded.map(programRow).join('')}</div></div>`;
+  }
+  if (others.length) {
+    html += `<div class="block"><div class="section-header"><h2>${graded.length ? 'その他のレース' : 'レース一覧'}<span class="count">${others.length}</span></h2></div><div class="group">${others.map(programRow).join('')}</div></div>`;
+  }
+  return html;
+}
+
 function renderRaces() {
-  header('レース');const p=state.preferences,period=gamePeriod(p.gameMonth,p.gameWeek),weeks=gameCalendar.periods.filter(slot=>slot.month===period.month);
-  const base=filterPrograms({month:period.month,week:period.week,category:p.gameCategory}),venues=[...new Set(base.map(r=>r.venue))].sort((a,b)=>a.localeCompare(b,'ja'));
-  const programs=filterPrograms({month:period.month,week:period.week,category:p.gameCategory,venue:p.gameVenue,condition:p.gameCondition});
-  const conditions={graded:'重賞すべて',grade1:'GⅠ・JpnⅠ',grade2:'GⅡ・JpnⅡ',grade3:'GⅢ・JpnⅢ',regional:'地方独自の重賞','新馬':'新馬','未勝利':'未勝利','1勝クラス':'1勝クラス','2勝クラス':'2勝クラス','3勝クラス':'3勝クラス',OP:'オープン'};
-  const graded=programs.filter(r=>r.class==='graded'),others=programs.filter(r=>r.class!=='graded');
-  main.innerHTML=`${warning()}<section class="section"><div class="section-title"><h2>年間カレンダー</h2>${routeLink('dates','開催日で探す　›')}</div><div class="field-grid"><label class="field"><span>月</span><select id="game-month">${Array.from({length:12},(_,i)=>`<option value="${i+1}" ${period.month===i+1?'selected':''}>${i+1}月</option>`).join('')}</select></label><label class="field"><span>開催週</span><select id="game-week">${weeks.map(slot=>`<option value="${slot.week}" ${slot.week===period.week?'selected':''}>第${slot.week}週</option>`).join('')}</select></label><label class="field"><span>競馬区分</span><select id="game-category">${optionList({central:'中央',local:'地方'},p.gameCategory,true)}</select></label><label class="field"><span>競馬場</span><select id="game-venue"><option value="">すべて</option>${venues.map(v=>`<option ${v===p.gameVenue?'selected':''}>${h(v)}</option>`).join('')}</select></label></div><label class="field"><span>クラス・重賞格</span><select id="game-condition">${optionList(conditions,p.gameCondition,true)}</select></label><div class="grade-legend" aria-label="重賞の色分け"><span class="grade-badge grade-1">GⅠ / JpnⅠ</span><span class="grade-badge grade-2">GⅡ / JpnⅡ</span><span class="grade-badge grade-3">GⅢ / JpnⅢ</span><span class="grade-badge grade-regional">地方独自の格</span></div></section><section class="section"><div class="section-title"><h2>${period.label} · ${programs.length}レース</h2><button class="text-button" data-action="game-current">今の月・週</button></div>${graded.length?`<h3 class="calendar-heading">今週の重賞 <small>${graded.length}レース</small></h3>${graded.map(programRow).join('')}`:''}${others.length?`<h3 class="calendar-heading">${graded.length?'その他のレース':'レース一覧'}</h3>${others.map(programRow).join('')}`:''}${!programs.length?empty('該当するレースはありません','月・週・クラス・競馬場を変更してください。'):''}</section><section class="section"><div class="row"><h2>購入予定</h2>${routeLink('cart',`${state.drafts.length}点を確認　›`)}</div>${routeLink('editor','＋ レースを追加')}</section>`;
+  header('レース');
+  const p = state.preferences;
+  const period = gamePeriod(p.gameMonth, p.gameWeek);
+  const current = currentGamePeriod();
+  const isCurrent = period.id === current.id;
+  const quickMode = getQuickMode(p);
+  const fCount = activeRaceFilterCount(p);
+
+  const chips = [];
+  if (p.gameCategory) chips.push({ key: 'gameCategory', label: p.gameCategory === 'local' ? '地方' : '中央' });
+  if (p.gameVenue) chips.push({ key: 'gameVenue', label: p.gameVenue });
+  if (p.gameCondition) chips.push({ key: 'gameCondition', label: CONDITIONS[p.gameCondition] || p.gameCondition });
+
+  main.innerHTML = `
+    ${warning()}
+    <div class="block">
+      <div class="week-bar">
+        <div class="week-stepper">
+          <button type="button" class="step-btn" data-action="week-step" data-delta="-1" aria-label="前の週">${icon('prev')}</button>
+          <button type="button" class="week-label-btn" data-action="open-period-sheet" aria-label="月と開催週を変更">
+            <span>${period.month}月 第${period.week}週</span>
+            <small>▾</small>
+          </button>
+          <button type="button" class="step-btn" data-action="week-step" data-delta="1" aria-label="次の週">${icon('next')}</button>
+        </div>
+        ${!isCurrent ? '<button type="button" class="week-today-btn" data-action="game-current">今週</button>' : ''}
+      </div>
+
+      <div class="search-row">
+        <div class="search-box">
+          ${icon('search', 'search-icon')}
+          <input id="race-search" type="search" value="${h(ui.raceSearch)}" placeholder="レース名・競馬場で検索" autocomplete="off" aria-label="レース名・競馬場で検索">
+          ${ui.raceSearch ? `<button type="button" class="search-clear" data-action="clear-race-search" aria-label="検索をクリア">${icon('close', 'sm')}</button>` : ''}
+        </div>
+        <button type="button" class="filter-trigger ${fCount ? 'active' : ''}" data-action="open-race-filter" aria-label="詳細絞り込み">
+          ${icon('filter', 'sm')}
+          <span>絞込</span>
+          ${fCount ? `<span class="filter-count">${fCount}</span>` : ''}
+        </button>
+      </div>
+
+      <div class="segments" style="margin-top:8px" role="group" aria-label="クイック絞り込み">
+        <button type="button" data-action="race-quick" data-mode="all" aria-pressed="${quickMode === 'all'}">すべて</button>
+        <button type="button" data-action="race-quick" data-mode="graded" aria-pressed="${quickMode === 'graded'}">重賞</button>
+        <button type="button" data-action="race-quick" data-mode="central" aria-pressed="${quickMode === 'central'}">中央</button>
+        <button type="button" data-action="race-quick" data-mode="local" aria-pressed="${quickMode === 'local'}">地方</button>
+      </div>
+
+      ${chips.length ? `<div class="chip-row">${chips.map(c => `<button type="button" class="filter-chip" data-action="remove-race-chip" data-key="${c.key}">${h(c.label)} <span aria-hidden="true">×</span></button>`).join('')}</div>` : ''}
+
+      <div class="quick-strip">
+        <button type="button" data-route="dates">${icon('calendar', 'sm')}<span>開催日</span></button>
+        <button type="button" data-route="win5">${icon('trophy', 'sm')}<span>WIN5</span></button>
+        <button type="button" data-route="editor">${icon('plus', 'sm')}<span>手動追加</span></button>
+      </div>
+    </div>
+
+    <div id="races-list">${renderRacesListHTML()}</div>
+  `;
 }
+
+function openPeriodSheet() {
+  const p = state.preferences;
+  const period = gamePeriod(p.gameMonth, p.gameWeek);
+  const weeks = gameCalendar.periods.filter(slot => slot.month === period.month);
+  openSheet('月・開催週を選ぶ', `
+    <div class="field-grid">
+      <label class="field"><span>月</span><select id="sheet-month">${Array.from({ length: 12 }, (_, i) => `<option value="${i + 1}" ${period.month === i + 1 ? 'selected' : ''}>${i + 1}月</option>`).join('')}</select></label>
+      <label class="field"><span>開催週</span><select id="sheet-week">${weeks.map(slot => `<option value="${slot.week}" ${slot.week === period.week ? 'selected' : ''}>第${slot.week}週</option>`).join('')}</select></label>
+    </div>
+    <div class="actions-row" style="margin-top:16px">
+      <button type="button" class="btn-secondary" data-action="sheet-current-week">今の月・週へ</button>
+      <button type="button" class="btn-primary" data-action="sheet-apply-period">適用する</button>
+    </div>
+  `);
+}
+
+function openRaceFilterSheet() {
+  const p = state.preferences;
+  const period = gamePeriod(p.gameMonth, p.gameWeek);
+  const base = filterPrograms({ month: period.month, week: period.week, category: p.gameCategory });
+  const venues = [...new Set(base.map(r => r.venue))].sort((a, b) => a.localeCompare(b, 'ja'));
+  openSheet('レースの絞り込み', `
+    <div class="field-grid">
+      <label class="field"><span>競馬区分</span><select id="sheet-game-category">${optionList({ central: '中央', local: '地方' }, p.gameCategory, true)}</select></label>
+      <label class="field"><span>競馬場</span><select id="sheet-game-venue"><option value="">すべて</option>${venues.map(v => `<option ${v === p.gameVenue ? 'selected' : ''}>${h(v)}</option>`).join('')}</select></label>
+    </div>
+    <label class="field"><span>クラス・重賞格</span><select id="sheet-game-condition">${optionList(CONDITIONS, p.gameCondition, true)}</select></label>
+    <div class="legend-grid" aria-label="重賞の色分け">
+      <span class="grade-badge grade-1">GⅠ / JpnⅠ</span>
+      <span class="grade-badge grade-2">GⅡ / JpnⅡ</span>
+      <span class="grade-badge grade-3">GⅢ / JpnⅢ</span>
+      <span class="grade-badge grade-regional">地方独自</span>
+    </div>
+    <div class="actions-row" style="margin-top:18px">
+      <button type="button" class="btn-secondary" data-action="sheet-reset-race-filter">リセット</button>
+      <button type="button" class="btn-primary" data-action="sheet-apply-race-filter">適用する</button>
+    </div>
+  `);
+}
+
+/* ==========================================================================
+   2. Program Detail, Date Races, Race Detail, Editor
+   ========================================================================== */
+
 function renderProgram(id) {
-  const program=gameCalendar.programs.find(p=>p.id===id);if(!program)throw new Error('レースが見つかりません。');header('レース情報','races');
-  const scheduled=state.races.filter(r=>originOf(r)?.programId===id);
-  main.innerHTML=`<section class="section"><div class="race-title">${gradeBadge(program.grade)}<h2>${h(program.name)}</h2></div>${row('開催週の目安',`${program.month}月 第${program.week}週`)}${row('競馬区分',program.category==='local'?'地方':'中央')}${row('競馬場',h(program.venue))}${row('年齢条件',h(program.age))}${row('クラス',h(program.condition==='OP'?'オープン':program.condition))}${row('馬場・距離',`${h(SURFACES[program.surface])} ${program.distance}m`)}${program.symbols.length?row('条件',h(program.symbols.join('・'))):''}<div class="actions"><button class="primary full" data-action="program-buy" data-id="${h(id)}">馬番・券種を選ぶ</button>${routeLink(`editor/${encodeURIComponent('program:'+id)}`,'開催日・レース情報を設定する','secondary full')}</div></section>${scheduled.length?`<section class="section"><h2>開催日を設定したレース</h2>${scheduled.map(raceRow).join('')}</section>`:''}`;
+  const program = gameCalendar.programs.find(p => p.id === id);
+  if (!program) throw new Error('レースが見つかりません。');
+  header('レース情報', 'races');
+  const scheduled = state.races.filter(r => originOf(r)?.programId === id);
+  main.innerHTML = `
+    ${warning()}
+    <div class="detail-hero">
+      <div class="detail-hero-top">
+        ${gradeBadge(program.grade) || `<span class="class-badge">${h(program.condition)}</span>`}
+        <span class="status-pill">${program.category === 'local' ? '地方' : '中央'}</span>
+      </div>
+      <h2>${h(program.name)}</h2>
+      <p class="detail-sub">${h(program.venue)} · ${h(SURFACES[program.surface])} ${program.distance}m · ${h(program.age)}</p>
+    </div>
+
+    <div class="block">
+      <div class="group">
+        ${kvRow('開催週の目安', `${program.month}月 第${program.week}週`)}
+        ${kvRow('競馬区分', program.category === 'local' ? '地方' : '中央')}
+        ${kvRow('競馬場', h(program.venue))}
+        ${kvRow('年齢条件', h(program.age))}
+        ${kvRow('クラス', h(program.condition === 'OP' ? 'オープン' : program.condition))}
+        ${kvRow('馬場・距離', `${h(SURFACES[program.surface])} ${program.distance}m`)}
+        ${program.symbols.length ? kvRow('条件', h(program.symbols.join('・'))) : ''}
+      </div>
+    </div>
+
+    <div class="block stack">
+      <button type="button" class="btn-primary full" data-action="program-buy" data-id="${h(id)}" ${balance(state) < 100 ? 'disabled' : ''}>馬番・券種を選ぶ</button>
+      ${routeLink(`editor/${encodeURIComponent('program:' + id)}`, '開催日・レース情報を設定する', 'btn-secondary full')}
+    </div>
+
+    ${scheduled.length ? `<div class="block"><div class="section-header"><h2>開催日を設定したレース<span class="count">${scheduled.length}</span></h2></div><div class="group">${scheduled.map(raceRow).join('')}</div></div>` : ''}
+  `;
 }
+
 function renderDateRaces() {
-  header('開催日で探す','races');const p=state.preferences,races=state.races.filter(r=>r.date===p.date&&(!p.category||r.category===p.category)&&(!p.venue||r.venue===p.venue)).sort((a,b)=>a.venue.localeCompare(b.venue,'ja')||a.number-b.number),venues=[...new Set(state.races.filter(r=>r.date===p.date).map(r=>r.venue))].sort();
-  main.innerHTML=`${warning()}<section class="section"><div class="date-row"><input class="control" type="date" id="race-date" aria-label="開催日" value="${p.date}"><button class="text-button" data-action="today">今日に戻る</button></div><div class="filter-grid"><label class="field"><span>競馬区分</span><select id="race-category">${optionList(CATEGORIES,p.category,true)}</select></label><label class="field"><span>競馬場</span><select id="race-venue"><option value="">すべて</option>${venues.map(v=>`<option ${v===p.venue?'selected':''}>${h(v)}</option>`).join('')}</select></label></div><div class="section-title"><h2>${p.date} · ${races.length}レース</h2>${routeLink('editor','＋ レースを追加')}</div>${races.length?races.map(raceRow).join(''):empty('この日のレースは未設定です','年間カレンダーから選ぶか、手動で追加してください。',routeLink('races','年間カレンダーへ','secondary'))}</section><section class="section"><div class="row"><h2>購入予定</h2>${routeLink('cart',`${state.drafts.length}点を確認　›`)}</div>${routeLink('win5','WIN5を選ぶ　›')}</section>`;
+  header('開催日で探す', 'races');
+  const p = state.preferences;
+  const races = state.races
+    .filter(r => r.date === p.date && (!p.category || r.category === p.category) && (!p.venue || r.venue === p.venue))
+    .sort((a, b) => a.venue.localeCompare(b.venue, 'ja') || a.number - b.number);
+  const venues = [...new Set(state.races.filter(r => r.date === p.date).map(r => r.venue))].sort();
+  main.innerHTML = `
+    ${warning()}
+    <div class="block">
+      <div class="group group-pad">
+        <div class="search-row" style="margin-bottom:12px">
+          <input class="control" type="date" id="race-date" aria-label="開催日" value="${p.date}" style="flex:1">
+          <button type="button" class="week-today-btn" data-action="today">今日</button>
+        </div>
+        <div class="field-grid">
+          <label class="field"><span>競馬区分</span><select id="race-category">${optionList(CATEGORIES, p.category, true)}</select></label>
+          <label class="field"><span>競馬場</span><select id="race-venue"><option value="">すべて</option>${venues.map(v => `<option ${v === p.venue ? 'selected' : ''}>${h(v)}</option>`).join('')}</select></label>
+        </div>
+      </div>
+    </div>
+
+    <div class="block">
+      <div class="section-header">
+        <h2>${p.date}<span class="count">${races.length}レース</span></h2>
+        ${routeLink('editor', '＋ 追加', 'btn-ghost btn-sm')}
+      </div>
+      <div class="group">
+        ${races.length ? races.map(raceRow).join('') : empty('この日のレースは未設定です', '年間カレンダーから選ぶか、手動で追加してください。', routeLink('races', '年間カレンダーへ', 'btn-secondary btn-sm'))}
+      </div>
+    </div>
+
+    <div class="block">
+      <div class="group">
+        <button type="button" class="group-item" data-route="win5">
+          <span><strong>WIN5を選ぶ</strong><br><small>5レース横断の買い目を作成</small></span>
+          <span class="chevron" aria-hidden="true">›</span>
+        </button>
+      </div>
+    </div>
+  `;
 }
+
 function renderRace(id) {
-  const r=state.races.find(r=>r.id===id);if(!r)throw new Error('レースが見つかりません。');header(titleOf(r),'races');const locked=isLocked(state,id),settled=isSettled(state,id);
-  main.innerHTML=`<section class="section"><div class="race-title">${gradeBadge(r.grade)}<h2>${h(r.name||titleOf(r))}</h2></div>${row('開催日',h(r.date))}${row('競馬区分',h(CATEGORIES[r.category]))}${row('開催地',h(r.country||'不明'))}${row('馬場・距離',h(SURFACES[r.surface])+(r.distance?` ${r.distance}m`:' · 距離不明'))}${row('レース格',h(r.grade||'不明'))}</section>${warning()}<section class="section">${settled?'<span class="pill">精算済み</span>':balance(state)>=100?routeLink(`compose/${id}`,'馬番・券種を選ぶ','primary full'):'<p class="warning">ポイント不足</p>'}<div class="actions">${routeLink('cart','購入予定を開く','secondary')}${locked?routeLink(`scope/${encodeURIComponent(scopeKey([id]))}`,'購入した紙馬券・精算','secondary'):routeLink(`editor/${id}`,'レース情報を編集','secondary')}</div></section>`;
+  const r = state.races.find(r => r.id === id);
+  if (!r) throw new Error('レースが見つかりません。');
+  header(titleOf(r), 'races');
+  const locked = isLocked(state, id);
+  const settled = isSettled(state, id);
+  main.innerHTML = `
+    ${warning()}
+    <div class="detail-hero">
+      <div class="detail-hero-top">
+        ${gradeBadge(r.grade)}
+        <span class="status-pill ${settled ? '' : 'positive'}">${settled ? '精算済み' : '購入可能'}</span>
+      </div>
+      <h2>${h(r.name || titleOf(r))}</h2>
+      <p class="detail-sub">${h(r.date)} · ${h(r.venue)} ${r.number}R</p>
+    </div>
+
+    <div class="block">
+      <div class="group">
+        ${kvRow('開催日', h(r.date))}
+        ${kvRow('競馬区分', h(CATEGORIES[r.category]))}
+        ${kvRow('開催地', h(r.country || '不明'))}
+        ${kvRow('馬場・距離', h(SURFACES[r.surface]) + (r.distance ? ` ${r.distance}m` : ' · 距離不明'))}
+        ${kvRow('レース格', h(r.grade || '不明'))}
+      </div>
+    </div>
+
+    <div class="block stack">
+      ${settled ? '' : balance(state) >= 100 ? routeLink(`compose/${id}`, '馬番・券種を選ぶ', 'btn-primary full') : ''}
+      <div class="actions-row">
+        ${routeLink('cart', `購入予定 (${state.drafts.length})`, 'btn-secondary')}
+        ${locked ? routeLink(`scope/${encodeURIComponent(scopeKey([id]))}`, '紙馬券・精算', 'btn-secondary') : routeLink(`editor/${id}`, 'レース編集', 'btn-secondary')}
+      </div>
+    </div>
+  `;
 }
+
 function renderEditor(id) {
-  const program=id.startsWith('program:')?gameCalendar.programs.find(p=>p.id===id.slice(8)):null;
-  if(id.startsWith('program:')&&!program)throw new Error('番組が見つかりません。');
-  const existing=state.races.find(r=>r.id===id);if(existing&&isLocked(state,id))throw new Error('購入済みレースは変更できません。');
-  const r=existing||(program?raceFromProgram(program):{id:uid(),date:state.preferences.date||jpDay(Date.now()),category:'central',country:'日本',venue:'',number:1,name:'',surface:'unknown',distance:null,grade:null,class:'unknown',zone:'Asia/Tokyo',manual:true,sourceIDs:[],startAt:null});
-  const lock=existing&&!r.manual?'disabled':'';ui.editRace=r;header(existing?'レースを編集':'レースを設定',existing?`race/${id}`:program?`program/${program.id}`:'races');
-  main.innerHTML=`<form id="race-form"><section class="section"><h2>開催情報</h2><div class="field-grid">${field('開催日','date','date',r.date,`required ${lock}`)}<label class="field"><span>競馬区分</span><select name="category" ${lock}>${optionList(CATEGORIES,r.category)}</select></label></div>${field('国・地域','country','text',r.country,lock)}${field('競馬場','venue','text',r.venue,`required maxlength="60" ${lock}`)}<div class="field-grid">${field('レース番号','number','number',r.number,`required min="1" max="99" ${lock}`)}${field('レース名','name','text',r.name,`maxlength="100" ${lock}`)}</div></section><section class="section"><h2>レース条件</h2><div class="field-grid"><label class="field"><span>馬場</span><select name="surface" ${lock}>${optionList(SURFACES,r.surface)}</select></label>${field('距離（m）','distance','number',r.distance??'',`min="1" ${lock}`)}<label class="field"><span>競走条件</span><select name="class" ${lock}>${optionList(CLASSES,r.class)}</select></label>${field('格付け','grade','text',r.grade||'',lock)}</div>${errorBox()}<button class="primary full" type="submit">保存する</button></section></form>${existing?.manual?`<section class="section"><button class="destructive full" data-action="race-delete" data-id="${h(id)}">このレースと購入予定を削除</button></section>`:''}`;
+  const program = id.startsWith('program:') ? gameCalendar.programs.find(p => p.id === id.slice(8)) : null;
+  if (id.startsWith('program:') && !program) throw new Error('番組が見つかりません。');
+  const existing = state.races.find(r => r.id === id);
+  if (existing && isLocked(state, id)) throw new Error('購入済みレースは変更できません。');
+  const r = existing || (program ? raceFromProgram(program) : {
+    id: uid(), date: state.preferences.date || jpDay(Date.now()), category: 'central',
+    country: '日本', venue: '', number: 1, name: '', surface: 'unknown',
+    distance: null, grade: null, class: 'unknown', zone: 'Asia/Tokyo',
+    manual: true, sourceIDs: [], startAt: null
+  });
+  const lock = existing && !r.manual ? 'disabled' : '';
+  ui.editRace = r;
+  ui.editDirty = false;
+  header(existing ? 'レースを編集' : 'レースを設定', existing ? `race/${id}` : program ? `program/${program.id}` : 'races');
+  main.innerHTML = `
+    <form id="race-form" novalidate>
+      <div class="block">
+        <div class="section-header"><h2>開催情報</h2></div>
+        <div class="group group-pad">
+          <div class="field-grid">
+            ${field('開催日', 'date', 'date', r.date, `required ${lock}`)}
+            <label class="field"><span>競馬区分</span><select name="category" ${lock}>${optionList(CATEGORIES, r.category)}</select></label>
+          </div>
+          <label class="field"><span>競馬場</span><input name="venue" type="text" list="venue-datalist" value="${h(r.venue)}" placeholder="例：東京・大井" required maxlength="60" ${lock}></label>
+          <datalist id="venue-datalist">${COMMON_VENUES.map(v => `<option value="${v}">`).join('')}</datalist>
+          <div class="field-grid">
+            ${field('レース番号', 'number', 'number', r.number, `required min="1" max="99" inputmode="numeric" ${lock}`)}
+            ${field('国・地域', 'country', 'text', r.country, lock)}
+          </div>
+          ${!lock ? `<div class="preset-row" style="margin-bottom:12px" aria-label="レース番号クイック選択">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(n => `<button type="button" class="preset-chip" data-action="preset-number" data-val="${n}" aria-pressed="${r.number === n}">${n}R</button>`).join('')}</div>` : ''}
+          ${field('レース名', 'name', 'text', r.name, `maxlength="100" placeholder="任意" ${lock}`)}
+        </div>
+      </div>
+
+      <div class="block">
+        <div class="section-header"><h2>レース条件</h2></div>
+        <div class="group group-pad">
+          <div class="field-grid">
+            <label class="field"><span>馬場</span><select name="surface" ${lock}>${optionList(SURFACES, r.surface)}</select></label>
+            ${field('距離（m）', 'distance', 'number', r.distance ?? '', `min="1" inputmode="numeric" placeholder="例：2400" ${lock}`)}
+          </div>
+          ${!lock ? `<div class="preset-row" style="margin-bottom:12px" aria-label="距離クイック選択">${DISTANCE_PRESETS.map(d => `<button type="button" class="preset-chip" data-action="preset-distance" data-val="${d}" aria-pressed="${r.distance === d}">${d}m</button>`).join('')}</div>` : ''}
+          <div class="field-grid">
+            <label class="field"><span>競走条件</span><select name="class" ${lock}>${optionList(CLASSES, r.class)}</select></label>
+            ${field('格付け', 'grade', 'text', r.grade || '', `placeholder="例：GⅠ" ${lock}`)}
+          </div>
+        </div>
+      </div>
+
+      ${errorBox()}
+      <div class="block stack">
+        <button class="btn-primary full" type="submit">保存する</button>
+        ${existing?.manual ? `<button type="button" class="btn-destructive full" data-action="race-delete" data-id="${h(id)}">このレースと購入予定を削除</button>` : ''}
+      </div>
+    </form>
+  `;
 }
-function getComposer(id,win5=false) {
-  if(ui.compose?.key!==id)ui.compose={key:id,kind:win5?'win5':'win',method:win5?'formation':'normal',active:0,groups:[[],[],[],[],[]],raceIds:win5?['','','','','']:[id]};return ui.compose;
+
+/* ==========================================================================
+   3. Compose & WIN5 — Marksheet 6-Col Grid + Zero-Jank Incremental Updates
+   ========================================================================== */
+
+function getComposer(id, win5 = false) {
+  if (ui.compose?.key !== id) {
+    ui.compose = {
+      key: id, kind: win5 ? 'win5' : 'win', method: win5 ? 'formation' : 'normal',
+      active: 0, groups: [[], [], [], [], []], raceIds: win5 ? ['', '', '', '', ''] : [id]
+    };
+  }
+  return ui.compose;
 }
-function groupCount(c) { return c.method==='box'?1:['wheel','multi'].includes(c.method)?2:TYPES[c.kind].size; }
-function groupName(c,index) { return c.kind==='win5'?`第${index+1}対象`:['wheel','multi'].includes(c.method)?index?'相手':'軸':c.method==='box'?'選択番号':TYPES[c.kind].ordered?`${index+1}着`:`${index+1}頭目`; }
-function comboResult(c,max=18) { try {return {lines:generate(c.kind,c.method,c.groups.slice(0,groupCount(c)),max)};}catch(error){return {lines:[],error:error.message};} }
-function numberRows(c,max) {return `<div class="number-list">${Array.from({length:max},(_,i)=>i+1).map(n=>`<button class="number-choice" aria-label="${n}番" aria-pressed="${c.groups[c.active].includes(n)}" data-action="number" data-number="${n}"><strong>${String(n).padStart(2,'0')}</strong><span class="tick" aria-hidden="true">✓</span></button>`).join('')}</div>`;}
-function selectionSummary(c) {return `<div class="selection-summary">${Array.from({length:groupCount(c)},(_,i)=>`<div>${groupName(c,i)}：${c.groups[i].join('・')||'未選択'}</div>`).join('')}</div>`;}
+function groupCount(c) { return c.method === 'box' ? 1 : ['wheel', 'multi'].includes(c.method) ? 2 : TYPES[c.kind].size; }
+function groupName(c, index) {
+  return c.kind === 'win5' ? `第${index + 1}` :
+    ['wheel', 'multi'].includes(c.method) ? (index ? '相手' : '軸') :
+    c.method === 'box' ? '選択番号' :
+    TYPES[c.kind].ordered ? `${index + 1}着` : `${index + 1}頭目`;
+}
+function comboResult(c, max = 18) {
+  try { return { lines: generate(c.kind, c.method, c.groups.slice(0, groupCount(c)), max) }; }
+  catch (error) { return { lines: [], error: error.message }; }
+}
+
+function numberGridHTML(c, max) {
+  const isBracket = c.kind === 'bracket';
+  const activeNums = c.groups[c.active];
+  return `<div class="number-grid ${isBracket ? 'is-bracket' : ''}" id="number-grid">${Array.from({ length: max }, (_, i) => i + 1).map(n =>
+    `<button type="button" class="num-cell ${isBracket ? `waku waku-${n}` : ''}" aria-label="${n}${isBracket ? '枠' : '番'}" aria-pressed="${activeNums.includes(n)}" data-action="number" data-number="${n}">${String(n).padStart(2, '0')}</button>`
+  ).join('')}</div>`;
+}
+
+function syncComposeUI() {
+  const c = ui.compose;
+  if (!c) return;
+  const r = state.races.find(x => x.id === c.raceIds[0]);
+  const max = c.kind === 'win5' ? 30 : c.kind === 'bracket' ? 8 : r?.category === 'overseas' ? 30 : 18;
+  const result = comboResult(c, max);
+  const activeNums = c.groups[c.active];
+
+  document.querySelectorAll('#number-grid .num-cell').forEach(btn => {
+    const n = Number(btn.dataset.number);
+    btn.setAttribute('aria-pressed', String(activeNums.includes(n)));
+  });
+
+  const gCount = groupCount(c);
+  for (let i = 0; i < gCount; i++) {
+    const valEl = document.getElementById(`gt-val-${i}`);
+    if (valEl) valEl.textContent = c.groups[i].length ? c.groups[i].join('・') : '未選択';
+  }
+  const singleSummary = document.getElementById('single-selection-text');
+  if (singleSummary) {
+    singleSummary.textContent = activeNums.length ? `選択中：${activeNums.map(n => String(n).padStart(2, '0')).join('・')}` : '番号をタップして選択';
+  }
+
+  const countEl = $('#combo-count');
+  if (countEl) countEl.textContent = `${result.lines.length}点 · ${pt(result.lines.length * 100)}`;
+
+  const addBtn = $('[data-action="draft-add"]');
+  if (addBtn) {
+    const validWin5 = c.kind !== 'win5' || (new Set(c.raceIds).size === 5 && !c.raceIds.includes(''));
+    addBtn.disabled = !(result.lines.length && validWin5);
+  }
+}
+
 function renderCompose(id) {
-  const r=state.races.find(r=>r.id===id);if(!r)throw new Error('レースが見つかりません。');header('買い目を選ぶ',`race/${id}`);const c=getComposer(id),max=c.kind==='bracket'?8:r.category==='overseas'?30:18,result=comboResult(c,max);
-  main.innerHTML=`<section class="section"><h2>${h(titleOf(r))} · ${h(r.name||r.date)}</h2><div class="field-grid"><label class="field"><span>券種</span><select id="bet-kind">${optionList(Object.fromEntries(Object.entries(TYPES).filter(([kind])=>kind!=='win5'&&(!r.confirmedKinds||r.confirmedKinds.includes(kind)))),c.kind)}</select></label><label class="field"><span>購入方式</span><select id="bet-method">${optionList(Object.fromEntries(allowedMethods(c.kind).map(m=>[m,METHODS[m]])),c.method)}</select></label></div>${groupCount(c)>1?`<div class="segments">${Array.from({length:groupCount(c)},(_,i)=>`<button aria-pressed="${c.active===i}" data-action="group" data-index="${i}">${groupName(c,i)}</button>`).join('')}</div>`:''}${selectionSummary(c)}</section><section class="section"><h2>${c.kind==='bracket'?'枠番号':'馬番'}を選択</h2>${numberRows(c,max)}</section><div class="sticky-action">${row('買い目',`<strong id="combo-count">${result.lines.length}点 · ${pt(result.lines.length*100)}</strong>`)}${errorBox()}<button class="primary full" data-action="draft-add" ${!result.lines.length?'disabled':''}>購入予定に追加</button>${routeLink('cart',`購入予定を確認（${state.drafts.length}点）`,'text-button full')}</div>`;
+  const r = state.races.find(r => r.id === id);
+  if (!r) throw new Error('レースが見つかりません。');
+  header('買い目を選ぶ', `race/${id}`);
+  const c = getComposer(id);
+  const max = c.kind === 'bracket' ? 8 : r.category === 'overseas' ? 30 : 18;
+  const result = comboResult(c, max);
+  const availKinds = Object.entries(TYPES).filter(([kind]) => kind !== 'win5' && (!r.confirmedKinds || r.confirmedKinds.includes(kind)));
+  const methods = allowedMethods(c.kind);
+  const gCount = groupCount(c);
+
+  main.innerHTML = `
+    <div class="compose-header">
+      <h2>${h(titleOf(r))}${r.name ? ` · ${h(r.name)}` : ''}</h2>
+      ${state.drafts.length ? routeLink('cart', `予定(${state.drafts.length})`, 'btn-ghost btn-sm') : ''}
+    </div>
+
+    <div class="block">
+      <div class="kind-grid" id="bet-kind" role="group" aria-label="券種">
+        ${availKinds.map(([kind, meta]) => `<button type="button" class="kind-btn" data-action="bet-kind" data-value="${kind}" aria-pressed="${c.kind === kind}">${h(meta.name)}</button>`).join('')}
+      </div>
+      ${methods.length > 1 ? `<div class="segments" id="bet-method" style="margin-top:8px" role="group" aria-label="購入方式">${methods.map(m => `<button type="button" data-action="bet-method" data-value="${m}" aria-pressed="${c.method === m}">${h(METHODS[m])}</button>`).join('')}</div>` : ''}
+      ${gCount > 1 ? `<div class="group-tabs" role="group" aria-label="選択欄">${Array.from({ length: gCount }, (_, i) => `<button type="button" class="group-tab" aria-pressed="${c.active === i}" data-action="group" data-index="${i}"><span class="gt-label">${groupName(c, i)}</span><span class="gt-vals" id="gt-val-${i}">${c.groups[i].length ? c.groups[i].join('・') : '未選択'}</span></button>`).join('')}</div>` : ''}
+    </div>
+
+    <div class="block">
+      <div class="section-header">
+        <h2>${c.kind === 'bracket' ? '枠番号を選択' : '馬番を選択'}${gCount > 1 ? `（${groupName(c, c.active)}）` : ''}</h2>
+        <button type="button" class="btn-ghost btn-sm" data-action="compose-clear">クリア</button>
+      </div>
+      ${gCount === 1 ? `<p class="muted" id="single-selection-text" style="font-size:12px;margin:0 2px 8px">${c.groups[0].length ? `選択中：${c.groups[0].map(n => String(n).padStart(2, '0')).join('・')}` : '番号をタップして選択'}</p>` : ''}
+      ${numberGridHTML(c, max)}
+    </div>
+
+    <div class="sticky-action">
+      ${errorBox()}
+      <div class="sticky-bar-row">
+        <div class="sticky-meta">
+          <span class="sm-sub">生成される買い目</span>
+          <span class="sm-val" id="combo-count">${result.lines.length}点 · ${pt(result.lines.length * 100)}</span>
+        </div>
+        <button type="button" class="btn-primary sticky-cta" data-action="draft-add" ${!result.lines.length ? 'disabled' : ''}>予定に追加</button>
+      </div>
+    </div>
+  `;
 }
+
 function renderWin5() {
-  header('WIN5','races');const c=getComposer('win5',true),races=state.races.filter(r=>!isSettled(state,r.id)&&(!r.confirmedKinds||r.confirmedKinds.includes('win5'))).sort((a,b)=>a.date.localeCompare(b.date)||a.venue.localeCompare(b.venue,'ja')||a.number-b.number);
-  const selected=races.find(r=>r.id===c.raceIds[c.active]),result=comboResult(c,30);
-  main.innerHTML=`<section class="section">${Array.from({length:5},(_,i)=>`<label class="field"><span>第${i+1}対象レース</span><select data-win5-leg="${i}"><option value="">選択してください</option>${races.map(r=>`<option value="${h(r.id)}" ${c.raceIds[i]===r.id?'selected':''}>${r.date} ${h(titleOf(r))} ${h(r.name||'')}</option>`).join('')}</select></label>`).join('')}<div class="segments">${Array.from({length:5},(_,i)=>`<button data-action="group" data-index="${i}" aria-pressed="${c.active===i}">第${i+1}対象</button>`).join('')}</div>${selectionSummary(c)}</section>${selected?`<section class="section"><h2>${h(titleOf(selected))} の馬番</h2>${numberRows(c,selected.category==='overseas'?30:18)}</section>`:empty('対象レースを選択','開催日を設定した未精算のレースが候補に表示されます。')}<div class="sticky-action">${row('買い目',`${result.lines.length}点 · ${pt(result.lines.length*100)}`)}${errorBox()}<button class="primary full" data-action="draft-add" ${result.lines.length&&new Set(c.raceIds).size===5&&!c.raceIds.includes('')?'':'disabled'}>購入予定に追加</button>${routeLink('cart','購入予定を確認','text-button full')}</div>`;
+  header('WIN5', 'races');
+  const c = getComposer('win5', true);
+  const races = state.races
+    .filter(r => !isSettled(state, r.id) && (!r.confirmedKinds || r.confirmedKinds.includes('win5')))
+    .sort((a, b) => a.date.localeCompare(b.date) || a.venue.localeCompare(b.venue, 'ja') || a.number - b.number);
+  const selected = races.find(r => r.id === c.raceIds[c.active]);
+  const result = comboResult(c, 30);
+
+  main.innerHTML = `
+    <div class="block">
+      <div class="section-header"><h2>対象5レース</h2></div>
+      <div class="group group-pad">
+        ${Array.from({ length: 5 }, (_, i) => `<label class="field"><span>第${i + 1}対象レース</span><select data-win5-leg="${i}"><option value="">選択してください</option>${races.map(r => `<option value="${h(r.id)}" ${c.raceIds[i] === r.id ? 'selected' : ''}>${r.date} ${h(titleOf(r))} ${h(r.name || '')}</option>`).join('')}</select></label>`).join('')}
+      </div>
+    </div>
+
+    <div class="block">
+      <div class="group-tabs" role="group" aria-label="対象レース切替">
+        ${Array.from({ length: 5 }, (_, i) => `<button type="button" class="group-tab" data-action="group" data-index="${i}" aria-pressed="${c.active === i}"><span class="gt-label">第${i + 1}</span><span class="gt-vals" id="gt-val-${i}">${c.groups[i].length ? c.groups[i].join('・') : '未選択'}</span></button>`).join('')}
+      </div>
+    </div>
+
+    <div class="block">
+      ${selected
+        ? `<div class="section-header"><h2>${h(titleOf(selected))} の馬番</h2><button type="button" class="btn-ghost btn-sm" data-action="compose-clear">クリア</button></div>${numberGridHTML(c, selected.category === 'overseas' ? 30 : 18)}`
+        : `<div class="group">${empty('対象レースを選択', '開催日を設定した未精算のレースが候補に表示されます。')}</div>`}
+    </div>
+
+    <div class="sticky-action">
+      ${errorBox()}
+      <div class="sticky-bar-row">
+        <div class="sticky-meta">
+          <span class="sm-sub">WIN5 買い目</span>
+          <span class="sm-val" id="combo-count">${result.lines.length}点 · ${pt(result.lines.length * 100)}</span>
+        </div>
+        <button type="button" class="btn-primary sticky-cta" data-action="draft-add" ${result.lines.length && new Set(c.raceIds).size === 5 && !c.raceIds.includes('') ? '' : 'disabled'}>予定に追加</button>
+      </div>
+    </div>
+  `;
 }
-function draftRaceText(d) { return d.kind==='win5'?'WIN5（5レース）':titleOf(state.races.find(r=>r.id===d.raceIds[0])); }
+
+/* ==========================================================================
+   4. Cart & Checkout — Grouped by Race + Inline Stepper + Bulk Stake Sheet
+   ========================================================================== */
+
+function draftRaceText(d) {
+  if (d.kind === 'win5') return 'WIN5（5レース）';
+  const r = state.races.find(r => r.id === d.raceIds[0]);
+  return r ? (r.name ? `${titleOf(r)} ${r.name}` : titleOf(r)) : 'レース';
+}
+
 function renderCart() {
-  header('購入予定','races');const p=preview(state,Date.now());
-  main.innerHTML=`${warning()}<section class="section">${row('購入可能な買い目',`${p.lines.length}点`)}${row('購入合計',pt(p.total))}${p.excluded?`<div class="warning">精算済み：${p.excluded}点</div>`:''}</section>${state.drafts.length?state.drafts.map(d=>`<div class="bet-row"><h3>${h(draftRaceText(d))}</h3><div class="selection">${h(TYPES[d.kind].name)}　${h(selectionText(d))}</div>${d.raceIds.some(id=>isSettled(state,id))?'<small class="danger">精算済みのため購入対象外</small>':''}<div class="controls"><button class="points-edit" data-action="stake" data-id="${h(d.id)}">${pt(d.stake)}　変更</button><button class="danger" data-action="draft-delete" data-id="${h(d.id)}">削除</button></div></div>`).join(''):empty('購入予定はありません','レースから買い目を選んでください。',routeLink('races','レースへ','secondary'))}<div class="sticky-action">${errorBox()}<button class="primary full" data-action="checkout" ${!p.lines.length||p.total>p.balanceBefore?'disabled':''}>購入内容を確認</button></div>`;
+  header('購入予定', 'races');
+  const p = preview(state, Date.now());
+  const grouped = new Map();
+  state.drafts.forEach(d => {
+    const k = scopeKey(d.raceIds);
+    if (!grouped.has(k)) grouped.set(k, { title: draftRaceText(d), items: [] });
+    grouped.get(k).items.push(d);
+  });
+  const overBudget = p.total > p.balanceBefore;
+
+  main.innerHTML = `
+    ${warning()}
+    ${p.excluded ? `<div class="alert-banner danger">精算済みのレースが ${p.excluded}点 含まれるため購入対象外です</div>` : ''}
+    ${overBudget ? `<div class="alert-banner danger">購入合計が残高を ${pt(p.total - p.balanceBefore)} 超えています</div>` : ''}
+
+    ${state.drafts.length ? `
+      <div class="block">
+        <div class="section-header">
+          <h2>買い目<span class="count">${p.lines.length}点</span></h2>
+          ${state.drafts.length > 1 ? '<button type="button" class="btn-ghost btn-sm" data-action="stake-bulk">全点の金額を揃える</button>' : ''}
+        </div>
+        ${[...grouped.values()].map(g => `
+          <div class="block" style="margin-bottom:12px">
+            <div class="section-header" style="margin-bottom:6px"><h2>${h(g.title)}</h2></div>
+            <div class="group">
+              ${g.items.map(d => {
+                const excluded = d.raceIds.some(id => isSettled(state, id));
+                return `<div class="bet-item">
+                  <div class="bet-item-top">
+                    <div class="bet-sel">
+                      <span class="bet-kind-tag">${h(TYPES[d.kind].name)}</span>
+                      <span class="bet-numbers">${h(selectionText(d))}</span>
+                    </div>
+                    ${excluded ? '<span class="status-pill danger">精算済</span>' : ''}
+                  </div>
+                  <div class="bet-controls">
+                    <div class="stepper">
+                      <button type="button" data-action="stake-step" data-id="${h(d.id)}" data-delta="-100" ${d.stake <= 100 ? 'disabled' : ''} aria-label="100pt減らす">−</button>
+                      <button type="button" class="stepper-val" data-action="stake" data-id="${h(d.id)}" aria-label="購入ポイントを変更">${pt(d.stake)}</button>
+                      <button type="button" data-action="stake-step" data-id="${h(d.id)}" data-delta="100" aria-label="100pt増やす">＋</button>
+                    </div>
+                    <button type="button" class="icon-delete-btn" data-action="draft-delete" data-id="${h(d.id)}" aria-label="この買い目を削除">${icon('trash', 'sm')}</button>
+                  </div>
+                </div>`;
+              }).join('')}
+            </div>
+          </div>
+        `).join('')}
+      </div>
+    ` : `<div class="group">${empty('購入予定はありません', 'レースから馬番と券種を選んで追加してください。', routeLink('races', 'レースを探す', 'btn-secondary btn-sm'))}</div>`}
+
+    ${state.drafts.length ? `
+      <div class="sticky-action">
+        ${errorBox()}
+        <div class="sticky-bar-row">
+          <div class="sticky-meta">
+            <span class="sm-sub">購入合計（${p.lines.length}点）</span>
+            <span class="sm-val ${overBudget ? 'danger' : ''}">${pt(p.total)}</span>
+          </div>
+          <button type="button" class="btn-primary sticky-cta" data-action="checkout" ${!p.lines.length || overBudget ? 'disabled' : ''}>購入確認へ</button>
+        </div>
+      </div>
+    ` : ''}
+  `;
 }
+
 function renderCheckout() {
-  header('購入確認','cart');const p=ui.checkout?.preview;if(!p){main.innerHTML=empty('確認画面を開き直してください','購入予定は保存されています。',routeLink('cart','購入予定へ','secondary'));return;}
-  main.innerHTML=`<section class="section">${row('購入点数',`${p.lines.length}点`)}${row('購入ポイント',`<strong>${pt(p.total)}</strong>`)}${row('購入前残高',pt(p.balanceBefore))}${row('購入後残高',`<strong>${pt(p.balanceBefore-p.total)}</strong>`)}</section><section class="section"><h2>全買い目</h2>${p.lines.map(d=>`<div class="bet-row"><small>${h(draftRaceText(d))}</small><div class="selection">${h(TYPES[d.kind].name)}　${h(selectionText(d))}</div>${row('購入ポイント',pt(d.stake))}${d.kind==='win5'?`<div class="win5-legs">${d.raceIds.map((id,i)=>{const r=state.races.find(r=>r.id===id);return `${i+1}：${h(r.date)} ${h(titleOf(r))}`;}).join('<br>')}</div>`:''}</div>`).join('')}</section><section class="section">${errorBox()}<button class="hold" id="purchase-hold"><span>1秒長押しで購入を確定</span></button><button class="accessible-purchase" data-action="accessible-purchase">長押しせずに購入する</button></section>`;
+  header('購入確認', 'cart');
+  const p = ui.checkout?.preview;
+  if (!p) {
+    main.innerHTML = `<div class="group">${empty('確認画面を開き直してください', '購入予定はそのまま保存されています。', routeLink('cart', '購入予定へ', 'btn-secondary btn-sm'))}</div>`;
+    return;
+  }
+  const afterBal = p.balanceBefore - p.total;
+  main.innerHTML = `
+    <div class="block">
+      <div class="group">
+        ${kvRow('購入点数', `${p.lines.length}点`)}
+        ${kvRow('購入合計', `<strong>${pt(p.total)}</strong>`)}
+        ${kvRow('購入前残高', pt(p.balanceBefore))}
+        ${kvRow('購入後残高', `<strong>${pt(afterBal)}</strong>`, afterBal < 100 ? 'warning-text' : '')}
+      </div>
+    </div>
+
+    <div class="block">
+      <div class="section-header"><h2>全買い目<span class="count">${p.lines.length}点</span></h2></div>
+      <div class="group">
+        ${p.lines.map(d => `<div class="bet-item">
+          <small style="display:block;margin-bottom:4px">${h(draftRaceText(d))}</small>
+          <div class="bet-item-top" style="margin-bottom:0">
+            <div class="bet-sel">
+              <span class="bet-kind-tag">${h(TYPES[d.kind].name)}</span>
+              <span class="bet-numbers">${h(selectionText(d))}</span>
+            </div>
+            <strong class="mono">${pt(d.stake)}</strong>
+          </div>
+          ${d.kind === 'win5' ? `<div class="win5-legs">${d.raceIds.map((id, i) => { const r = state.races.find(r => r.id === id); return `${i + 1}：${h(r.date)} ${h(titleOf(r))}`; }).join('<br>')}</div>` : ''}
+        </div>`).join('')}
+      </div>
+    </div>
+
+    <div class="sticky-action">
+      ${errorBox()}
+      <button type="button" class="hold" id="purchase-hold"><span>1秒長押しで購入を確定</span></button>
+      <button type="button" class="accessible-purchase" data-action="accessible-purchase">長押しせずに購入する</button>
+    </div>
+  `;
 }
-function purchasedScopes(includeSettled=false) {
-  return [...new Set(state.tickets.map(t=>t.scope))].filter(key=>includeSettled||!state.settlements[key]).sort((a,b)=>scopeTickets(state,a)[0].races[0].date.localeCompare(scopeTickets(state,b)[0].races[0].date));
+
+/* ==========================================================================
+   5. Purchased, Scope Detail, Paper Ticket, Settlement
+   ========================================================================== */
+
+function purchasedScopes(includeSettled = false) {
+  return [...new Set(state.tickets.map(t => t.scope))]
+    .filter(key => includeSettled || !state.settlements[key])
+    .sort((a, b) => scopeTickets(state, a)[0].races[0].date.localeCompare(scopeTickets(state, b)[0].races[0].date));
 }
+
 function renderPurchased() {
-  header('購入済み');const keys=purchasedScopes();
-  main.innerHTML=`${warning()}${keys.length?keys.map(key=>{const t=scopeTickets(state,key)[0];return `<button class="scope-link" data-route="scope/${encodeURIComponent(key)}"><span class="title-line"><strong>${h(scopeTitle(key))}</strong><span class="pill">未精算</span></span><small>${h(t.races[0].date)} · ${scopeTickets(state,key).length}枚</small><div class="ticket-thumb">${paperHTML(t)}</div></button>`;}).join(''):empty('未精算の馬券はありません','購入した紙馬券をここに表示します。<br>精算済みの馬券は履歴から確認できます。',routeLink('races','レースへ','secondary'))}`;
+  header('購入済み');
+  const keys = purchasedScopes(false);
+  main.innerHTML = `
+    ${warning()}
+    ${keys.length ? `
+      <div class="section-header"><h2>未精算のレース<span class="count">${keys.length}件</span></h2></div>
+      <div class="group">
+        ${keys.map(key => {
+          const tickets = scopeTickets(state, key);
+          const lines = scopeLines(state, key);
+          const t0 = tickets[0];
+          const kinds = [...new Set(tickets.map(t => TYPES[t.kind].name))].join('・');
+          const rName = scopeRaceName(key);
+          return `<button type="button" class="scope-card-row" data-route="scope/${encodeURIComponent(key)}">
+            <span class="scope-main">
+              <span class="scope-top"><strong>${h(rName || scopeShortTitle(key))}</strong><span class="status-pill warning">未精算</span></span>
+              <span class="scope-sub">${h(t0.races[0].date)}${rName ? ` · ${h(scopeShortTitle(key))}` : ''} · ${h(kinds)}（${lines.length}点）</span>
+            </span>
+            <span class="scope-right">
+              <span class="scope-amount">${pt(totalOf(lines))}</span>
+              <span class="scope-delta muted">${tickets.length}枚 ›</span>
+            </span>
+          </button>`;
+        }).join('')}
+      </div>
+    ` : `<div class="group">${empty('未精算の馬券はありません', '購入した馬券がここに並びます。精算済みは「履歴」から確認できます。', routeLink('races', 'レースを探す', 'btn-secondary btn-sm'))}</div>`}
+  `;
 }
+
 function renderScope(key) {
-  header(scopeTitle(key),'purchased');const lines=scopeLines(state,key),result=state.settlements[key],tickets=scopeTickets(state,key);if(!lines.length)throw new Error('購入した馬券が見つかりません。');
-  main.innerHTML=`<section class="section">${row('購入ポイント',pt(totalOf(lines)))}${row('精算状況',result?'精算済み':'未精算')}${result?row('払戻ポイント',pt(result.total))+row('損益',pt(result.total-totalOf(lines))):''}${routeLink(`settle/${encodeURIComponent(key)}`,result?'精算結果を確認・修正':'レースを精算','primary full')}</section><section class="section"><h2>発行済みの紙馬券 · ${tickets.length}枚</h2>${tickets.map(t=>`<button class="scope-link" data-route="ticket/${t.id}"><small>${h(TYPES[t.kind].name)} · ${h(dateText(t.at))}購入</small><div class="ticket-thumb">${paperHTML(t)}</div><small>券面を開く　›</small></button>`).join('')}</section>`;
+  const backFallback = ui.navStack.some(r => r.startsWith('history')) ? 'history' : 'purchased';
+  header(scopeShortTitle(key), backFallback);
+  const lines = scopeLines(state, key);
+  const result = state.settlements[key];
+  const tickets = scopeTickets(state, key);
+  if (!lines.length) throw new Error('購入した馬券が見つかりません。');
+  const cost = totalOf(lines);
+  const profit = result ? result.total - cost : null;
+  const r0 = tickets[0].races[0];
+
+  main.innerHTML = `
+    <div class="detail-hero">
+      <div class="detail-hero-top">
+        ${tickets[0].kind !== 'win5' ? gradeBadge(r0.grade) : '<span class="status-pill">WIN5</span>'}
+        <span class="status-pill ${result ? (profit > 0 ? 'positive' : '') : 'warning'}">${result ? (Object.values(result.inputs).some(i => i.judgment === 'win') ? '的中・精算済み' : '精算済み') : '未精算'}</span>
+      </div>
+      <h2>${h(scopeRaceName(key) || scopeShortTitle(key))}</h2>
+      <p class="detail-sub">${h(r0.date)}${tickets[0].kind !== 'win5' ? ` · ${h(titleOf(r0))}` : ''}</p>
+    </div>
+
+    <div class="block">
+      <div class="group">
+        ${kvRow('購入合計', `${pt(cost)}（${lines.length}点）`)}
+        ${result ? kvRow('払戻合計', `<strong>${pt(result.total)}</strong>`) : ''}
+        ${result ? kvRow('純損益', `<strong>${signedPt(profit)}</strong>`, profit > 0 ? 'positive' : profit < 0 ? 'danger' : '') : ''}
+      </div>
+    </div>
+
+    <div class="block">
+      ${routeLink(`settle/${encodeURIComponent(key)}`, result ? '精算結果を確認・修正' : 'レースを精算する', 'btn-primary full')}
+    </div>
+
+    <div class="block">
+      <div class="section-header"><h2>発行済みの紙馬券<span class="count">${tickets.length}枚</span></h2></div>
+      <div class="group">
+        ${tickets.map(t => {
+          const previewNums = t.lines.slice(0, 2).map(l => selectionText(l)).join(' / ') + (t.lines.length > 2 ? ` 他${t.lines.length - 2}点` : '');
+          const ticketPay = result ? sum(t.lines.map(l => result.byLine[l.id])) : null;
+          return `<button type="button" class="ticket-row" data-route="ticket/${t.id}">
+            <span class="ticket-stub-badge">${h(TYPES[t.kind].name)}</span>
+            <span class="scope-main">
+              <span class="scope-top"><strong class="mono">${h(previewNums)}</strong></span>
+              <span class="scope-sub">${h(dateText(t.at))}購入 · ${t.lines.length}点 · ${pt(totalOf(t.lines))}</span>
+            </span>
+            <span class="scope-right">
+              ${ticketPay != null ? `<span class="scope-delta ${ticketPay > 0 ? 'positive' : 'muted'}">${pt(ticketPay)}</span>` : ''}
+              <span class="chevron" aria-hidden="true">›</span>
+            </span>
+          </button>`;
+        }).join('')}
+      </div>
+    </div>
+  `;
 }
+
 function renderTicket(id) {
-  const t=state.tickets.find(t=>t.id===id);if(!t)throw new Error('紙馬券が見つかりません。');header('紙馬券',`scope/${encodeURIComponent(t.scope)}`);const result=state.settlements[t.scope];
-  main.innerHTML=`<div class="ticket-detail">${Array.from({length:pageCount(t)},(_,page)=>`${paperHTML(t,page)}<button class="secondary full" data-action="share-ticket" data-id="${t.id}" data-page="${page}">${pageCount(t)>1?`${page+1}ページ目の`:'券面の'}画像を保存・共有</button>`).join('<div class="section"></div>')}<p class="ticket-outcome">${result?`精算済み · この券の払戻 ${pt(sum(t.lines.map(l=>result.byLine[l.id])))}`:'未精算'}</p>${routeLink(`settle/${encodeURIComponent(t.scope)}`,'精算を開く','primary full')}</div>`;
+  const t = state.tickets.find(t => t.id === id);
+  if (!t) throw new Error('紙馬券が見つかりません。');
+  header('紙馬券', `scope/${encodeURIComponent(t.scope)}`);
+  const result = state.settlements[t.scope];
+  const ticketPay = result ? sum(t.lines.map(l => result.byLine[l.id])) : null;
+  main.innerHTML = `
+    <div class="ticket-detail">
+      ${Array.from({ length: pageCount(t) }, (_, page) => `
+        <div class="ticket-page-wrap">
+          ${paperHTML(t, page)}
+          <button type="button" class="btn-secondary full" data-action="share-ticket" data-id="${t.id}" data-page="${page}">${pageCount(t) > 1 ? `${page + 1}ページ目の` : '券面の'}画像を保存・共有</button>
+        </div>
+      `).join('')}
+      <div class="block">
+        <div class="group">
+          ${kvRow('精算状況', result ? '精算済み' : '未精算')}
+          ${result ? kvRow('この券の払戻', `<strong>${pt(ticketPay)}</strong>`, ticketPay > 0 ? 'positive' : '') : ''}
+        </div>
+      </div>
+      ${routeLink(`settle/${encodeURIComponent(t.scope)}`, result ? '精算結果を確認・修正' : '精算を開く', 'btn-primary full')}
+    </div>
+  `;
 }
+
 function settlementTotal(key) {
-  try {const d=settlementDraft(state,key,Date.now());return sum(scopeLines(state,key).map(l=>payout(l.stake,d.inputs[l.id])));}catch{return null;}
+  try {
+    const d = settlementDraft(state, key, Date.now());
+    return sum(scopeLines(state, key).map(l => payout(l.stake, d.inputs[l.id])));
+  } catch { return null; }
 }
+
 function renderSettlement(key) {
-  const d=settlementDraft(state,key,Date.now()),result=state.settlements[key],lines=scopeLines(state,key),total=settlementTotal(key);header(result?'精算結果を修正':'手動精算',`scope/${encodeURIComponent(key)}`);
-  if(!lines.length)throw new Error('精算する買い目がありません。');
-  ui.settlementToken=uid();ui.saveFailure=false;
-  main.innerHTML=`<section class="section"><button class="text-button" data-action="mark-loss" data-scope="${h(key)}">未判定をすべて不的中にする</button><div class="save-state" id="save-state" role="status">自動保存</div></section>${lines.map(l=>{const input=d.inputs[l.id];let amount=null;try{amount=payout(l.stake,input);}catch{}return `<section class="section"><div class="row"><h3>${h(TYPES[l.kind].name)}　${h(selectionText(l))}</h3><span>${pt(l.stake)}</span></div><div class="outcome-select">${Object.entries(JUDGMENTS).map(([value,label])=>`<button data-action="judgment" data-id="${l.id}" data-scope="${h(key)}" data-value="${value}" aria-pressed="${input.judgment===value}">${label}</button>`).join('')}</div>${input.judgment==='win'?`<label class="field inline"><span>倍率</span><input class="control" type="text" inputmode="decimal" autocomplete="off" placeholder="例：3.5" aria-label="${h(selectionText(l))}の倍率" data-odds-line="${l.id}" data-scope="${h(key)}" value="${h(input.odds)}"></label>`:''}<small id="payout-${l.id}">払戻予定 ${amount==null?'未確定':pt(amount)}</small></section>`;}).join('')}<section class="section">${row('払戻合計',`<strong id="settlement-total">${total==null?'未確定':pt(total)}</strong>`)}${result?row('修正前の払戻',pt(result.total)):''}${errorBox()}<button class="primary full" id="settlement-commit" data-action="settle" data-scope="${h(key)}" ${total==null||(result&&JSON.stringify(result.inputs)===JSON.stringify(d.inputs))?'disabled':''}>${result?'修正を確定':'精算を確定'}</button></section><section class="section"><h2>精算の変更履歴</h2>${state.revisions.filter(r=>r.scope===key).reverse().map(rev=>`<div class="revision"><small>${h(dateText(rev.at))} · ${rev.before?'修正':'初回精算'}</small><p>${pt(rev.before?.total||0)} → ${pt(rev.after.total)}（差額 ${pt(rev.delta)}）</p>${lines.filter(l=>JSON.stringify(rev.before?.inputs[l.id])!==JSON.stringify(rev.after.inputs[l.id])).map(l=>`<small>${h(selectionText(l))}：${h(JUDGMENTS[rev.before?.inputs[l.id]?.judgment]||'未判定')} ${h(rev.before?.inputs[l.id]?.odds||'')} → ${h(JUDGMENTS[rev.after.inputs[l.id].judgment])} ${h(rev.after.inputs[l.id].odds||'')}</small><br>`).join('')}</div>`).join('')||''}</section>`;
+  const d = settlementDraft(state, key, Date.now());
+  const result = state.settlements[key];
+  const lines = scopeLines(state, key);
+  const total = settlementTotal(key);
+  const cost = totalOf(lines);
+  header(result ? '精算結果を修正' : '手動精算', `scope/${encodeURIComponent(key)}`);
+  if (!lines.length) throw new Error('精算する買い目がありません。');
+  ui.settlementToken = uid();
+  ui.saveFailure = false;
+
+  const pendingCount = lines.filter(l => d.inputs[l.id]?.judgment === 'pending').length;
+  const revisions = state.revisions.filter(r => r.scope === key).slice().reverse();
+  const unchanged = Boolean(result && JSON.stringify(result.inputs) === JSON.stringify(d.inputs));
+
+  main.innerHTML = `
+    <div class="settle-toolbar">
+      <span class="save-badge" id="save-state" role="status">${pendingCount ? `未判定 ${pendingCount}点` : '全点判定済み'} · 自動保存</span>
+      <button type="button" class="btn-secondary btn-sm" data-action="mark-loss" data-scope="${h(key)}" ${pendingCount ? '' : 'disabled'}>残りを不的中</button>
+    </div>
+
+    <div class="block">
+      <div class="group">
+        ${lines.map(l => {
+          const input = d.inputs[l.id];
+          let amount = null;
+          try { amount = payout(l.stake, input); } catch {}
+          return `<div class="settle-line">
+            <div class="settle-line-head">
+              <div class="bet-sel">
+                <span class="bet-kind-tag">${h(TYPES[l.kind].name)}</span>
+                <span class="bet-numbers">${h(selectionText(l))}</span>
+              </div>
+              <span class="mono muted" style="font-size:13px">${pt(l.stake)}</span>
+            </div>
+            <div class="outcome-select" role="group" aria-label="${h(selectionText(l))}の判定">
+              ${Object.entries(JUDGMENTS).map(([value, label]) => `<button type="button" data-action="judgment" data-id="${l.id}" data-scope="${h(key)}" data-value="${value}" aria-pressed="${input.judgment === value}">${label}</button>`).join('')}
+            </div>
+            ${input.judgment === 'win' ? `<div class="odds-inline"><label for="odds-${l.id}">倍率</label><div class="odds-input-wrap"><input id="odds-${l.id}" class="control" type="text" inputmode="decimal" autocomplete="off" placeholder="例：3.5" aria-label="${h(selectionText(l))}の倍率" data-odds-line="${l.id}" data-scope="${h(key)}" value="${h(input.odds)}"><span class="odds-unit">倍</span></div></div>` : ''}
+            <div class="settle-payout-line">
+              <span>払戻予定</span>
+              <strong class="mono ${amount > 0 ? 'positive' : ''}" id="payout-${l.id}">${amount == null ? '未確定' : pt(amount)}</strong>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>
+    </div>
+
+    ${revisions.length ? `
+      <div class="block">
+        <div class="section-header"><h2>精算の変更履歴<span class="count">${revisions.length}</span></h2></div>
+        <div class="group">
+          ${revisions.map(rev => `<div class="revision-item">
+            <small>${h(dateText(rev.at))} · ${rev.before ? '修正' : '初回精算'}</small>
+            <p class="mono" style="margin:4px 0;font-weight:600">${pt(rev.before?.total || 0)} → ${pt(rev.after.total)}（差額 ${signedPt(rev.delta)}）</p>
+            ${lines.filter(l => JSON.stringify(rev.before?.inputs[l.id]) !== JSON.stringify(rev.after.inputs[l.id])).map(l => `<small style="display:block">${h(selectionText(l))}：${h(JUDGMENTS[rev.before?.inputs[l.id]?.judgment] || '未判定')} ${h(rev.before?.inputs[l.id]?.odds || '')} → ${h(JUDGMENTS[rev.after.inputs[l.id].judgment])} ${h(rev.after.inputs[l.id].odds || '')}</small>`).join('')}
+          </div>`).join('')}
+        </div>
+      </div>
+    ` : ''}
+
+    <div class="sticky-action">
+      ${errorBox()}
+      <div class="sticky-bar-row">
+        <div class="sticky-meta">
+          <span class="sm-sub" id="settlement-sub">${result ? `修正前 ${pt(result.total)}` : `購入 ${pt(cost)}`}</span>
+          <span class="sm-val" id="settlement-total">${total == null ? '未確定' : `${pt(total)} (${signedPt(total - cost)})`}</span>
+        </div>
+        <button type="button" class="btn-primary sticky-cta" id="settlement-commit" data-action="settle" data-scope="${h(key)}" ${total == null || unchanged ? 'disabled' : ''}>${result ? '修正を確定' : '精算を確定'}</button>
+      </div>
+    </div>
+  `;
 }
-function updateSettlementDisplay(key,lineId) {
-  const d=settlementDraft(state,key,Date.now()),line=scopeLines(state,key).find(l=>l.id===lineId);let amount=null;try{amount=payout(line.stake,d.inputs[lineId]);}catch{}
-  const output=document.getElementById(`payout-${lineId}`);if(output)output.textContent=`払戻予定 ${amount==null?'未確定':pt(amount)}`;
-  const total=settlementTotal(key),element=$('#settlement-total');if(element)element.textContent=total==null?'未確定':pt(total);
-  const button=$('#settlement-commit');if(button)button.disabled=total==null||ui.saveFailure||(state.settlements[key]&&JSON.stringify(state.settlements[key].inputs)===JSON.stringify(d.inputs));
+
+function updateSettlementDisplay(key, lineId) {
+  const d = settlementDraft(state, key, Date.now());
+  const lines = scopeLines(state, key);
+  const line = lines.find(l => l.id === lineId);
+  let amount = null;
+  try { amount = payout(line.stake, d.inputs[lineId]); } catch {}
+  const output = document.getElementById(`payout-${lineId}`);
+  if (output) {
+    output.textContent = amount == null ? '未確定' : pt(amount);
+    output.className = `mono ${amount > 0 ? 'positive' : ''}`;
+  }
+  const total = settlementTotal(key);
+  const cost = totalOf(lines);
+  const element = $('#settlement-total');
+  if (element) element.textContent = total == null ? '未確定' : `${pt(total)} (${signedPt(total - cost)})`;
+  const button = $('#settlement-commit');
+  if (button) {
+    button.disabled = total == null || ui.saveFailure || Boolean(state.settlements[key] && JSON.stringify(state.settlements[key].inputs) === JSON.stringify(d.inputs));
+  }
 }
+
+/* ==========================================================================
+   6. History Screen (Instant Search + Filter Bottom Sheet)
+   ========================================================================== */
+
+function activeHistoryFilterCount(f) {
+  return ['status', 'outcome', 'kind', 'venue', 'from', 'to'].filter(k => f[k]).length;
+}
+
+function renderHistoryListHTML() {
+  const f = ui.history;
+  const q = (f.search || '').trim();
+  const keys = purchasedScopes(true).filter(key => {
+    const tickets = scopeTickets(state, key);
+    const races = tickets[0].races;
+    const result = state.settlements[key];
+    if (f.status === 'open' && result || f.status === 'settled' && !result) return false;
+    if (f.outcome === 'win' && !Object.values(result?.inputs || {}).some(i => i.judgment === 'win')) return false;
+    if (f.outcome === 'loss' && (!result || Object.values(result.inputs).some(i => i.judgment !== 'loss'))) return false;
+    if (f.outcome === 'refund' && !Object.values(result?.inputs || {}).some(i => i.judgment === 'refund')) return false;
+    if (f.kind && !tickets.some(t => t.kind === f.kind) || f.venue && !races.some(r => r.venue === f.venue)) return false;
+    if (f.from && !races.some(r => r.date >= f.from) || f.to && !races.some(r => r.date <= f.to)) return false;
+    const text = races.map(r => `${r.date} ${titleOf(r)} ${r.name}`).join(' ') + tickets.map(t => TYPES[t.kind].name).join(' ');
+    return !q || text.includes(q);
+  }).sort((a, b) => scopeTickets(state, b)[0].at.localeCompare(scopeTickets(state, a)[0].at));
+
+  if (!keys.length) {
+    return `<div class="group">${empty('履歴がありません', q || activeHistoryFilterCount(f) ? '条件に一致する購入履歴はありません。' : '馬券を購入するとここに記録されます。', (q || activeHistoryFilterCount(f)) ? '<button type="button" class="btn-secondary btn-sm" data-action="history-reset">絞り込みを解除</button>' : '')}</div>`;
+  }
+
+  return `<div class="section-header"><h2>購入履歴<span class="count">${keys.length}件</span></h2></div><div class="group">${keys.map(key => {
+    const result = state.settlements[key];
+    const tickets = scopeTickets(state, key);
+    const t0 = tickets[0];
+    const cost = totalOf(scopeLines(state, key));
+    const won = result && Object.values(result.inputs).some(i => i.judgment === 'win');
+    const profit = result ? result.total - cost : null;
+    const rName = scopeRaceName(key);
+    const pillCls = !result ? 'warning' : won ? 'positive' : '';
+    const pillTxt = !result ? '未精算' : won ? '的中' : '不的中';
+    return `<button type="button" class="scope-card-row" data-route="scope/${encodeURIComponent(key)}">
+      <span class="scope-main">
+        <span class="scope-top"><strong>${h(rName || scopeShortTitle(key))}</strong><span class="status-pill ${pillCls}">${pillTxt}</span></span>
+        <span class="scope-sub">${h(t0.races[0].date)}${rName ? ` · ${h(scopeShortTitle(key))}` : ''} · 購入 ${pt(cost)}</span>
+      </span>
+      <span class="scope-right">
+        ${result ? `<span class="scope-amount">${pt(result.total)}</span><span class="scope-delta ${profit > 0 ? 'positive' : profit < 0 ? 'danger' : 'muted'}">${signedPt(profit)}</span>` : '<span class="chevron" aria-hidden="true">›</span>'}
+      </span>
+    </button>`;
+  }).join('')}</div>`;
+}
+
 function renderHistory() {
-  header('履歴');const f=ui.history,keys=purchasedScopes(true).filter(key=>{
-    const tickets=scopeTickets(state,key),races=tickets[0].races,result=state.settlements[key];
-    if(f.status==='open'&&result||f.status==='settled'&&!result)return false;
-    if(f.outcome==='win'&&!Object.values(result?.inputs||{}).some(i=>i.judgment==='win'))return false;
-    if(f.outcome==='loss'&&(!result||Object.values(result.inputs).some(i=>i.judgment!=='loss')))return false;
-    if(f.outcome==='refund'&&!Object.values(result?.inputs||{}).some(i=>i.judgment==='refund'))return false;
-    if(f.kind&&!tickets.some(t=>t.kind===f.kind)||f.venue&&!races.some(r=>r.venue===f.venue))return false;
-    if(f.from&&!races.some(r=>r.date>=f.from)||f.to&&!races.some(r=>r.date<=f.to))return false;
-    const text=races.map(r=>`${r.date} ${titleOf(r)} ${r.name}`).join(' ')+tickets.map(t=>TYPES[t.kind].name).join(' ');return !f.search||text.includes(f.search);
-  }).sort((a,b)=>scopeTickets(state,b)[0].at.localeCompare(scopeTickets(state,a)[0].at));
-  const venues=[...new Set(state.tickets.flatMap(t=>t.races).map(r=>r.venue))];
-  main.innerHTML=`<section class="section"><form id="history-form">${field('検索（開催日・競馬場・レース名・券種）','search','search',f.search||'')}<details ${f.status||f.outcome||f.kind||f.venue||f.from||f.to?'open':''}><summary>絞り込み</summary><div class="field-grid"><label class="field"><span>精算状況</span><select name="status">${optionList({open:'未精算',settled:'精算済み'},f.status,true)}</select></label><label class="field"><span>結果</span><select name="outcome">${optionList({win:'的中',loss:'不的中のみ',refund:'返還あり'},f.outcome,true)}</select></label><label class="field"><span>券種</span><select name="kind">${optionList(TYPES,f.kind,true)}</select></label><label class="field"><span>競馬場</span><select name="venue"><option value="">すべて</option>${venues.map(v=>`<option ${f.venue===v?'selected':''}>${h(v)}</option>`).join('')}</select></label>${field('開始日（現地開催日）','from','date',f.from||'')}${field('終了日（現地開催日）','to','date',f.to||'')}</div></details><button class="secondary full" type="submit">検索・絞り込み</button></form></section><section class="section"><h2>${keys.length}件</h2>${keys.length?keys.map(key=>{const result=state.settlements[key],t=scopeTickets(state,key)[0];return `<button class="scope-link" data-route="scope/${encodeURIComponent(key)}"><span class="title-line"><strong>${h(scopeTitle(key))}</strong><span class="pill">${result?Object.values(result.inputs).some(i=>i.judgment==='win')?'的中':'的中なし':'未精算'}</span></span><small>${h(t.races[0].date)}</small><div class="row"><span>購入 ${pt(totalOf(scopeLines(state,key)))}</span><span>${result?`払戻 ${pt(result.total)}`:''}</span></div></button>`;}).join(''):empty('履歴がありません','条件に一致する購入履歴はありません。')}</section>`;
+  header('履歴');
+  const f = ui.history;
+  const fCount = activeHistoryFilterCount(f);
+  const chipLabels = {
+    status: { open: '未精算', settled: '精算済み' },
+    outcome: { win: '的中', loss: '不的中のみ', refund: '返還あり' }
+  };
+  const chips = [];
+  if (f.status) chips.push({ key: 'status', label: chipLabels.status[f.status] });
+  if (f.outcome) chips.push({ key: 'outcome', label: chipLabels.outcome[f.outcome] });
+  if (f.kind) chips.push({ key: 'kind', label: TYPES[f.kind]?.name || f.kind });
+  if (f.venue) chips.push({ key: 'venue', label: f.venue });
+  if (f.from) chips.push({ key: 'from', label: `${f.from}〜` });
+  if (f.to) chips.push({ key: 'to', label: `〜${f.to}` });
+
+  main.innerHTML = `
+    <div class="block">
+      <div class="search-row">
+        <div class="search-box">
+          ${icon('search', 'search-icon')}
+          <input id="history-search" type="search" value="${h(f.search || '')}" placeholder="競馬場・レース名・券種で検索" autocomplete="off" aria-label="履歴を検索">
+          ${f.search ? `<button type="button" class="search-clear" data-action="clear-history-search" aria-label="検索をクリア">${icon('close', 'sm')}</button>` : ''}
+        </div>
+        <button type="button" class="filter-trigger ${fCount ? 'active' : ''}" data-action="open-history-filter" aria-label="詳細絞り込み">
+          ${icon('filter', 'sm')}
+          <span>絞込</span>
+          ${fCount ? `<span class="filter-count">${fCount}</span>` : ''}
+        </button>
+      </div>
+      ${chips.length ? `<div class="chip-row">${chips.map(c => `<button type="button" class="filter-chip" data-action="remove-history-chip" data-key="${c.key}">${h(c.label)} <span aria-hidden="true">×</span></button>`).join('')}</div>` : ''}
+    </div>
+
+    <div id="history-list">${renderHistoryListHTML()}</div>
+  `;
 }
-function metricRows(m,unit='レース') {
-  return row(`的中率（${unit}単位）`,rate(m.hitRate))+row('回収率',rate(m.returnRate))+row('純損益',m.count?`<strong>${pt(m.profit)}</strong>`:'—')+row('購入ポイント',m.count?pt(m.cost):'—')+row('払戻ポイント',m.count?pt(m.payout):'—')+row(`精算済み${unit}数`,String(m.count))+row(`的中${unit}数`,String(m.wins))+row('最高払戻',m.maxPayout==null?'—':pt(m.maxPayout))+row('最大利益',m.maxProfit==null?'—':pt(m.maxProfit))+row('最大損失',m.maxLoss==null?'—':pt(m.maxLoss))+row('平均購入ポイント',m.average==null?'—':`${m.average.toLocaleString('ja-JP',{maximumFractionDigits:1})} pt`);
+
+function openHistoryFilterSheet() {
+  const f = ui.history;
+  const venues = [...new Set(state.tickets.flatMap(t => t.races).map(r => r.venue))].sort();
+  openSheet('履歴の絞り込み', `
+    <form id="history-filter-form">
+      <div class="field-grid">
+        <label class="field"><span>精算状況</span><select name="status">${optionList({ open: '未精算', settled: '精算済み' }, f.status, true)}</select></label>
+        <label class="field"><span>結果</span><select name="outcome">${optionList({ win: '的中', loss: '不的中のみ', refund: '返還あり' }, f.outcome, true)}</select></label>
+        <label class="field"><span>券種</span><select name="kind">${optionList(TYPES, f.kind, true)}</select></label>
+        <label class="field"><span>競馬場</span><select name="venue"><option value="">すべて</option>${venues.map(v => `<option ${f.venue === v ? 'selected' : ''}>${h(v)}</option>`).join('')}</select></label>
+        ${field('開始日', 'from', 'date', f.from || '')}
+        ${field('終了日', 'to', 'date', f.to || '')}
+      </div>
+      <div class="actions-row" style="margin-top:16px">
+        <button type="button" class="btn-secondary" data-action="history-reset">リセット</button>
+        <button type="submit" class="btn-primary">適用する</button>
+      </div>
+    </form>
+  `);
 }
-function graphHTML(items,a) {
-  const amounts=new Map();if(a.balance)state.ledger.forEach(e=>amounts.set(jpDay(e.at),(amounts.get(jpDay(e.at))||0)+e.amount));else items.forEach(i=>amounts.set(i.day,(amounts.get(i.day)||0)+i.profit));
-  let running=0;const points=[];[...amounts].sort(([a],[b])=>a.localeCompare(b)).forEach(([day,amount])=>{running+=amount;if(inPeriod(day+'T12:00:00+09:00',a.period,a.anchor+'T12:00:00+09:00'))points.push({day,value:running});});
-  if(!points.length)return '<div class="empty">データなし</div>';
-  const values=points.map(p=>p.value),min=Math.min(0,...values),max=Math.max(1,...values),range=max-min||1;
-  const xy=points.map((p,i)=>({x:55+(points.length===1?245:i/(points.length-1)*490),y:165-(p.value-min)/range*140,...p}));
-  const y0=165-(0-min)/range*140;
-  return `<svg class="graph" viewBox="0 0 600 205" role="img" aria-label="${a.balance?'保有ポイント':'確定馬券損益'}の推移"><line x1="55" y1="${y0}" x2="555" y2="${y0}" stroke="#d9e2db"/><text x="0" y="24">${max.toLocaleString('ja-JP')}</text><text x="0" y="170">${min.toLocaleString('ja-JP')}</text>${a.bars?xy.map(p=>`<rect x="${p.x-8}" y="${Math.min(y0,p.y)}" width="16" height="${Math.max(2,Math.abs(p.y-y0))}" fill="#42735c"/>`).join(''):`<polyline points="${xy.map(p=>`${p.x},${p.y}`).join(' ')}" fill="none" stroke="#1e5241" stroke-width="2"/>${xy.map(p=>`<circle cx="${p.x}" cy="${p.y}" r="3" fill="#1e5241"/>`).join('')}`}<text x="55" y="196">${xy[0].day.slice(5)}</text><text x="510" y="196">${xy.at(-1).day.slice(5)}</text></svg>`;
+
+/* ==========================================================================
+   7. Analysis Screen — KPI Summary + Clean Graph + Comparative Bars
+   ========================================================================== */
+
+function kpiSummaryHTML(m, unit = 'レース') {
+  const rrClass = m.returnRate == null ? '' : m.returnRate >= 100 ? 'positive' : '';
+  const profClass = !m.count ? '' : m.profit > 0 ? 'positive' : m.profit < 0 ? 'danger' : '';
+  return `<div class="kpi-grid">
+    <div class="kpi-cell"><span class="kpi-label">回収率</span><span class="kpi-value ${rrClass}">${rate(m.returnRate)}</span><span class="kpi-sub">払戻 ${m.count ? pt(m.payout) : '—'}</span></div>
+    <div class="kpi-cell"><span class="kpi-label">純損益</span><span class="kpi-value ${profClass}">${m.count ? signedPt(m.profit) : '—'}</span><span class="kpi-sub">購入 ${m.count ? pt(m.cost) : '—'}</span></div>
+    <div class="kpi-cell"><span class="kpi-label">的中率</span><span class="kpi-value">${rate(m.hitRate)}</span><span class="kpi-sub">${m.wins}/${m.count}${unit}</span></div>
+  </div>`;
 }
+
+function metricGridHTML(m, unit = 'レース') {
+  const rows = [
+    ['購入ポイント', m.count ? pt(m.cost) : '—'],
+    ['払戻ポイント', m.count ? pt(m.payout) : '—'],
+    [`精算済み${unit}数`, `${m.count}${unit}`],
+    [`的中${unit}数`, `${m.wins}${unit}`],
+    ['最高払戻', m.maxPayout == null ? '—' : pt(m.maxPayout)],
+    ['平均購入', m.average == null ? '—' : `${m.average.toLocaleString('ja-JP', { maximumFractionDigits: 1 })} pt`],
+    ['最大利益', m.maxProfit == null ? '—' : signedPt(m.maxProfit)],
+    ['最大損失', m.maxLoss == null ? '—' : pt(m.maxLoss)]
+  ];
+  return `<div class="group"><div class="metric-grid">${rows.map(([l, v]) => `<div class="m-item"><span class="m-label">${l}</span><span class="m-val">${v}</span></div>`).join('')}</div></div>`;
+}
+
+function graphHTML(items, a) {
+  const amounts = new Map();
+  if (a.balance) state.ledger.forEach(e => amounts.set(jpDay(e.at), (amounts.get(jpDay(e.at)) || 0) + e.amount));
+  else items.forEach(i => amounts.set(i.day, (amounts.get(i.day) || 0) + i.profit));
+  let running = 0;
+  const points = [];
+  [...amounts].sort(([x], [y]) => x.localeCompare(y)).forEach(([day, amount]) => {
+    running += amount;
+    if (inPeriod(day + 'T12:00:00+09:00', a.period, a.anchor + 'T12:00:00+09:00')) points.push({ day, value: running });
+  });
+  if (!points.length) return empty('データなし', '精算が完了すると推移グラフが表示されます。');
+  const values = points.map(p => p.value);
+  const min = Math.min(0, ...values);
+  const max = Math.max(1, ...values);
+  const range = max - min || 1;
+  const padL = 56, padR = 16, plotW = 600 - padL - padR, topY = 18, botY = 162, plotH = botY - topY;
+  const xy = points.map((p, i) => ({
+    x: padL + (points.length === 1 ? plotW / 2 : i / (points.length - 1) * plotW),
+    y: botY - (p.value - min) / range * plotH,
+    ...p
+  }));
+  const y0 = botY - (0 - min) / range * plotH;
+  const barW = Math.min(20, Math.max(6, Math.floor(plotW / Math.max(points.length * 1.6, 1))));
+  return `<svg class="graph" viewBox="0 0 600 194" role="img" aria-label="${a.balance ? '保有ポイント' : '確定馬券損益'}の推移">
+    <line x1="${padL}" y1="${topY}" x2="${600 - padR}" y2="${topY}" stroke="var(--border-subtle)" stroke-dasharray="3 3"/>
+    <line x1="${padL}" y1="${y0}" x2="${600 - padR}" y2="${y0}" stroke="var(--border-strong)"/>
+    <line x1="${padL}" y1="${botY}" x2="${600 - padR}" y2="${botY}" stroke="var(--border-subtle)"/>
+    <text x="${padL - 8}" y="${topY + 4}" text-anchor="end">${max.toLocaleString('ja-JP')}</text>
+    <text x="${padL - 8}" y="${botY + 4}" text-anchor="end">${min.toLocaleString('ja-JP')}</text>
+    ${a.bars
+      ? xy.map(p => `<rect x="${p.x - barW / 2}" y="${Math.min(y0, p.y)}" width="${barW}" height="${Math.max(3, Math.abs(p.y - y0))}" rx="2" fill="${p.value >= 0 ? 'var(--accent)' : 'var(--danger)'}"/>`).join('')
+      : `<polyline points="${xy.map(p => `${p.x},${p.y}`).join(' ')}" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round"/>${xy.map(p => `<circle cx="${p.x}" cy="${p.y}" r="3.5" fill="var(--bg-surface)" stroke="var(--accent)" stroke-width="2"/>`).join('')}`}
+    <text x="${padL}" y="186">${xy[0].day.slice(5)}</text>
+    <text x="${600 - padR}" y="186" text-anchor="end">${xy.at(-1).day.slice(5)}</text>
+  </svg>`;
+}
+
 function renderAnalysis() {
-  header('分析');const a=ui.analysis,items=performances(state,a.period,a.anchor+'T12:00:00+09:00'),normal=metrics(items.filter(i=>!i.win5)),win5=metrics(items.filter(i=>i.win5)),groups=classify(state,items,a.dimension);
-  main.innerHTML=`<section class="section"><div class="segments">${Object.entries({all:'累計',year:'年別',month:'月別',week:'週別'}).map(([p,label])=>`<button data-action="analysis-period" data-value="${p}" aria-pressed="${a.period===p}">${label}</button>`).join('')}</div>${a.period!=='all'?`<label class="field"><span>この日を含む期間（日本時間）</span><input type="date" id="analysis-anchor" value="${a.anchor}"></label>`:''}</section><section class="section"><h2>確定成績 · ${normal.count}レース</h2>${metricRows(normal)}</section>${win5.count?`<section class="section"><h2>WIN5の確定成績 · ${win5.count}組</h2>${metricRows(win5,'組')}</section>`:''}<section class="section"><h2>推移</h2><div class="segments"><button data-action="analysis-balance" data-value="false" aria-pressed="${!a.balance}">馬券損益</button><button data-action="analysis-balance" data-value="true" aria-pressed="${a.balance}">保有ポイント</button></div><div class="segments"><button data-action="analysis-bars" data-value="false" aria-pressed="${!a.bars}">折れ線</button><button data-action="analysis-bars" data-value="true" aria-pressed="${a.bars}">棒</button></div>${graphHTML(items,a)}</section><section class="section"><h2>分類別 · ${items.length}対象</h2><label class="field"><span>分類（1項目ずつ）</span><select id="analysis-dimension">${optionList({category:'競馬区分',kind:'券種',venue:'競馬場',surface:'馬場',distance:'距離帯',grade:'レース格',class:'競走条件',weekday:'曜日'},a.dimension)}</select></label>${groups.map(g=>`<div class="classification"><div class="row"><h3>${h(g.label)}</h3><small>${g.count}${g.label.includes('WIN5')?'組':'レース'}</small></div>${row('損益',pt(g.profit))}${row('回収率',rate(g.returnRate))}<small>的中 ${g.wins}/${g.count}対象 · 購入 ${pt(g.cost)} · 払戻 ${pt(g.payout)}</small></div>`).join('')||'<div class="empty">データなし</div>'}</section>`;
+  header('分析');
+  const a = ui.analysis;
+  const items = performances(state, a.period, a.anchor + 'T12:00:00+09:00');
+  const normal = metrics(items.filter(i => !i.win5));
+  const win5 = metrics(items.filter(i => i.win5));
+  const groups = classify(state, items, a.dimension).sort((x, y) => (y.returnRate ?? -1) - (x.returnRate ?? -1));
+
+  main.innerHTML = `
+    <div class="block">
+      <div class="segments" role="group" aria-label="集計期間">
+        ${Object.entries({ all: '累計', year: '年別', month: '月別', week: '週別' }).map(([p, label]) => `<button type="button" data-action="analysis-period" data-value="${p}" aria-pressed="${a.period === p}">${label}</button>`).join('')}
+      </div>
+      ${a.period !== 'all' ? `<div style="margin-top:8px"><input class="control" type="date" id="analysis-anchor" aria-label="基準日（日本時間）" value="${a.anchor}"></div>` : ''}
+    </div>
+
+    <div class="block">
+      <div class="section-header"><h2>確定成績<span class="count">${normal.count}レース</span></h2></div>
+      ${kpiSummaryHTML(normal)}
+      <div style="margin-top:8px">${metricGridHTML(normal)}</div>
+    </div>
+
+    ${win5.count ? `<div class="block"><div class="section-header"><h2>WIN5 確定成績<span class="count">${win5.count}組</span></h2></div>${kpiSummaryHTML(win5, '組')}<div style="margin-top:8px">${metricGridHTML(win5, '組')}</div></div>` : ''}
+
+    <div class="block">
+      <div class="section-header"><h2>推移</h2></div>
+      <div class="group group-pad">
+        <div class="graph-controls">
+          <div class="segments">
+            <button type="button" data-action="analysis-balance" data-value="false" aria-pressed="${!a.balance}">馬券損益</button>
+            <button type="button" data-action="analysis-balance" data-value="true" aria-pressed="${a.balance}">保有残高</button>
+          </div>
+          <div class="segments">
+            <button type="button" data-action="analysis-bars" data-value="false" aria-pressed="${!a.bars}">折れ線</button>
+            <button type="button" data-action="analysis-bars" data-value="true" aria-pressed="${a.bars}">棒</button>
+          </div>
+        </div>
+        ${graphHTML(items, a)}
+      </div>
+    </div>
+
+    <div class="block">
+      <div class="section-header"><h2>分類別<span class="count">${items.length}対象</span></h2></div>
+      <div class="dim-pills" role="group" aria-label="分類項目">
+        ${Object.entries(DIMENSIONS).map(([dim, label]) => `<button type="button" class="dim-pill" data-action="analysis-dimension" data-value="${dim}" aria-pressed="${a.dimension === dim}">${h(label)}</button>`).join('')}
+      </div>
+      <div class="group">
+        ${groups.length ? groups.map(g => {
+          const pct = g.returnRate == null ? 0 : Math.min(100, Math.round(g.returnRate / 2));
+          const isPlus = (g.returnRate ?? 0) >= 100;
+          return `<div class="class-row">
+            <div class="class-head">
+              <strong>${h(g.label)} <small class="muted">${g.count}${g.label.includes('WIN5') ? '組' : 'R'}</small></strong>
+              <span class="class-rate ${isPlus ? 'positive' : ''}">${rate(g.returnRate)}</span>
+            </div>
+            <div class="class-bar-track"><div class="class-bar-fill ${isPlus ? '' : 'is-loss'}" style="width:${pct}%"></div></div>
+            <div class="class-stats">
+              <span>的中 ${g.wins}/${g.count} · 購入 ${pt(g.cost)}</span>
+              <strong class="${g.profit > 0 ? 'positive' : g.profit < 0 ? 'danger' : ''}">${signedPt(g.profit)}</strong>
+            </div>
+          </div>`;
+        }).join('') : empty('データなし', '精算済みの記録が増えると分類別の傾向を比較できます。')}
+      </div>
+    </div>
+  `;
 }
+
+/* ==========================================================================
+   8. Points, Settings & Payout Machine
+   ========================================================================== */
+
 function renderPoints() {
-  header('ポイント','races');const monthly=sum(state.ledger.filter(e=>e.kind==='monthly').map(e=>e.amount)),profit=sum(state.ledger.filter(e=>['purchase','payout','correction'].includes(e.kind)).map(e=>e.amount));
-  main.innerHTML=`${warning()}<section class="section">${row('現在残高',`<strong>${pt(balance(state))}</strong>`)}${row('初期元本','10,000 pt')}${row('毎月の配布累計',pt(monthly))}${row('馬券による純増減',pt(profit))}</section><section class="section"><h2>ポイント増減履歴</h2>${state.ledger.slice().reverse().map(e=>`<div class="revision"><div class="row"><span>${h(e.note)}</span><strong>${e.amount>0?'+':''}${pt(e.amount)}</strong></div><small>${h(dateText(e.at))}（日本時間）</small></div>`).join('')}</section>`;
+  header('ポイント', 'races');
+  const bal = balance(state);
+  const monthly = sum(state.ledger.filter(e => e.kind === 'monthly').map(e => e.amount));
+  const profit = sum(state.ledger.filter(e => ['purchase', 'payout', 'correction'].includes(e.kind)).map(e => e.amount));
+  main.innerHTML = `
+    ${warning()}
+    <div class="points-hero">
+      <div class="ph-label">現在の保有ポイント</div>
+      <div class="ph-val ${bal < 0 ? 'danger' : ''}">${pt(bal)}</div>
+      <div class="points-breakdown">
+        <div class="pb-item"><small>初期元本</small><strong>10,000 pt</strong></div>
+        <div class="pb-item"><small>月次配布</small><strong>${pt(monthly)}</strong></div>
+        <div class="pb-item"><small>馬券損益</small><strong class="${profit > 0 ? 'positive' : profit < 0 ? 'danger' : ''}">${signedPt(profit)}</strong></div>
+      </div>
+    </div>
+
+    <div class="block">
+      <div class="section-header"><h2>増減履歴<span class="count">${state.ledger.length}件</span></h2></div>
+      <div class="group">
+        ${state.ledger.slice().reverse().map(e => `<div class="revision-item">
+          <div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px">
+            <strong>${h(e.note)}</strong>
+            <strong class="mono ${e.amount > 0 ? 'positive' : e.amount < 0 ? '' : 'muted'}">${signedPt(e.amount)}</strong>
+          </div>
+          <small>${h(dateText(e.at))}（日本時間）</small>
+        </div>`).join('')}
+      </div>
+    </div>
+  `;
 }
+
 function renderSettings() {
   header('設定');
-  main.innerHTML=`<section class="section"><h2>データ</h2><button class="secondary full" data-action="persist">データを保持</button>${workerRegistration?.waiting?'<div class="actions"><button class="secondary full" data-action="update-app">更新して再読み込み</button></div>':''}</section><section class="section"><details><summary>データ出典</summary><div class="source-links">${gameCalendar.sources.map(source=>`<a href="${h(source.url)}" target="_blank" rel="noopener noreferrer">${h(source.title)}</a>`).join('')}</div></details></section><section class="section"><button class="destructive full" data-action="reset-first">全データを初期化</button></section>`;
-}
-function renderMachine() {
-  if(!animationContext){go('purchased');return;}const a=animationContext,tickets=a.receipt.winningIds.map(id=>state.tickets.find(t=>t.id===id)).filter(Boolean),done=a.index>=tickets.length||matchMedia('(prefers-reduced-motion: reduce)').matches,t=tickets[a.index],result=state.settlements[a.scope];header('払戻',`scope/${encodeURIComponent(a.scope)}`);
-  const amount=done?a.receipt.total:sum(t.lines.map(l=>result.byLine[l.id]));
-  main.innerHTML=`<div class="row"><span>精算済み</span><button class="text-button" data-action="machine-skip">スキップ</button></div><div class="machine"><h3>払戻ポイント</h3><div class="machine-display">${pt(amount)}</div><div class="machine-slot"></div><div class="machine-feeder">${!done?`<div class="machine-ticket" id="machine-ticket">${paperHTML(t)}</div>`:''}</div><div class="machine-state">${done?'払戻完了':`紙馬券 ${a.index+1} / ${tickets.length}枚`}</div></div>${done?`<section class="section">${row('払戻合計',pt(a.receipt.total))}${row('損益',pt(a.receipt.total-totalOf(scopeLines(state,a.scope))))}<button class="primary full" data-action="machine-skip">閉じる</button></section>`:''}`;
-  if(!done){animationTimer=setTimeout(()=>{$('#machine-ticket')?.classList.add('ingesting');animationTimer=setTimeout(()=>{if(currentRoute().page==='machine'&&animationContext===a){a.index++;render();}},3350);},650);}
+  const theme = getTheme();
+  main.innerHTML = `
+    <div class="block">
+      <div class="section-header"><h2>外観</h2></div>
+      <div class="group group-pad">
+        <div class="segments" role="group" aria-label="カラーテーマ">
+          <button type="button" data-action="theme" data-value="auto" aria-pressed="${theme === 'auto'}">システム自動</button>
+          <button type="button" data-action="theme" data-value="light" aria-pressed="${theme === 'light'}">ライト</button>
+          <button type="button" data-action="theme" data-value="dark" aria-pressed="${theme === 'dark'}">ダーク</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="block">
+      <div class="section-header"><h2>データとアプリ</h2></div>
+      <div class="group">
+        <button type="button" class="group-item" data-action="persist">
+          <span><strong>データを端末に保持</strong><br><small>ブラウザによる自動消去を抑止します</small></span>
+          <span class="chevron" aria-hidden="true">›</span>
+        </button>
+        ${workerRegistration?.waiting ? `<button type="button" class="group-item" data-action="update-app">
+          <span><strong class="positive">更新して再読み込み</strong><br><small>新しいバージョンを適用します</small></span>
+          <span class="chevron" aria-hidden="true">›</span>
+        </button>` : ''}
+        <details style="border-top:1px solid var(--border-subtle)">
+          <summary><span>データ出典</span><span class="chevron" aria-hidden="true">›</span></summary>
+          <div class="source-links" style="border-top:1px solid var(--border-subtle)">
+            ${gameCalendar.sources.map(source => `<a class="source-link-item" href="${h(source.url)}" target="_blank" rel="noopener noreferrer"><span>${h(source.title)}</span><span aria-hidden="true">↗</span></a>`).join('')}
+          </div>
+        </details>
+      </div>
+    </div>
+
+    <div class="block">
+      <div class="section-header"><h2>初期化</h2></div>
+      <div class="group">
+        <button type="button" class="group-item danger" data-action="reset-first">
+          <span><strong>全データを初期化</strong><br><small>10,000 ptから新しく開始します</small></span>
+          <span class="chevron" aria-hidden="true">›</span>
+        </button>
+      </div>
+    </div>
+  `;
 }
 
-function ask(title,body,confirm='確認する',danger=false) {
-  return new Promise(resolve=>{dialogResolve=resolve;dialogHandler=null;$('#dialog-body').innerHTML=`<h2>${h(title)}</h2><p>${body}</p><div class="actions"><button class="secondary" data-dialog="cancel">キャンセル</button><button class="${danger?'destructive':'primary'}" data-dialog="ok">${h(confirm)}</button></div>`;dialog.showModal();});
+function renderMachine() {
+  if (!animationContext) { go('purchased'); return; }
+  const a = animationContext;
+  const tickets = a.receipt.winningIds.map(id => state.tickets.find(t => t.id === id)).filter(Boolean);
+  const done = a.index >= tickets.length || matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const t = tickets[a.index];
+  const result = state.settlements[a.scope];
+  header('払戻', `scope/${encodeURIComponent(a.scope)}`);
+  const amount = done ? a.receipt.total : sum(t.lines.map(l => result.byLine[l.id]));
+  main.innerHTML = `
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
+      <span class="status-pill positive">精算済み</span>
+      <button type="button" class="btn-ghost btn-sm" data-action="machine-skip">スキップ</button>
+    </div>
+    <div class="machine">
+      <h3>払戻ポイント</h3>
+      <div class="machine-display">${pt(amount)}</div>
+      <div class="machine-slot"></div>
+      <div class="machine-feeder">${!done ? `<div class="machine-ticket" id="machine-ticket">${paperHTML(t)}</div>` : ''}</div>
+      <div class="machine-state">${done ? '払戻完了' : `紙馬券 ${a.index + 1} / ${tickets.length}枚`}</div>
+    </div>
+    ${done ? `<div class="block"><div class="group">${kvRow('払戻合計', `<strong>${pt(a.receipt.total)}</strong>`, 'positive')}${kvRow('損益', `<strong>${signedPt(a.receipt.total - totalOf(scopeLines(state, a.scope)))}</strong>`)}</div><div style="margin-top:12px"><button type="button" class="btn-primary full" data-action="machine-skip">閉じる</button></div></div>` : ''}
+  `;
+  if (!done) {
+    animationTimer = setTimeout(() => {
+      $('#machine-ticket')?.classList.add('ingesting');
+      animationTimer = setTimeout(() => {
+        if (currentRoute().page === 'machine' && animationContext === a) { a.index++; render(); }
+      }, 3350);
+    }, 650);
+  }
 }
-function closeDialog(result) {const resolve=dialogResolve;dialogResolve=null;dialogHandler=null;dialog.close();resolve?.(result);}
-dialog.addEventListener('cancel',()=>{dialogResolve?.(false);dialogResolve=null;dialogHandler=null;});
-dialog.addEventListener('click',event=>{const button=event.target.closest('[data-dialog]');if(button)closeDialog(button.dataset.dialog==='ok');});
+
+/* ==========================================================================
+   Dialogs & Bottom Sheets
+   ========================================================================== */
+
+function ask(title, body, confirm = '確認する', danger = false) {
+  return new Promise(resolve => {
+    dialogResolve = resolve;
+    $('#dialog-body').innerHTML = `<h2>${h(title)}</h2><p>${body}</p><div class="dialog-actions"><button type="button" class="btn-secondary" data-dialog="cancel">キャンセル</button><button type="button" class="${danger ? 'btn-destructive-solid' : 'btn-primary'}" data-dialog="ok">${h(confirm)}</button></div>`;
+    dialog.showModal();
+  });
+}
+
+function closeDialog(result) {
+  const resolve = dialogResolve;
+  dialogResolve = null;
+  if (dialog.open) dialog.close();
+  resolve?.(result);
+}
+
+dialog.addEventListener('cancel', () => { dialogResolve?.(false); dialogResolve = null; });
+dialog.addEventListener('click', event => {
+  if (event.target === dialog) { closeDialog(false); return; }
+  const button = event.target.closest('[data-dialog]');
+  if (button) closeDialog(button.dataset.dialog === 'ok');
+});
+
+function openSheet(title, bodyHTML, onFormSubmit = null) {
+  sheetHandler = onFormSubmit;
+  $('#sheet-body').innerHTML = `<div class="sheet-header"><h2>${h(title)}</h2><button type="button" class="sheet-close" data-sheet-close aria-label="閉じる">${icon('close', 'sm')}</button></div>${bodyHTML}`;
+  sheet.showModal();
+}
+
+function closeSheet() {
+  sheetHandler = null;
+  if (sheet.open) sheet.close();
+}
+
+sheet.addEventListener('cancel', () => { sheetHandler = null; });
+sheet.addEventListener('click', event => {
+  if (event.target === sheet || event.target.closest('[data-sheet-close]')) closeSheet();
+});
+
+function openStakeSheet(title, currentStake, onApply) {
+  openSheet(title, `
+    <div class="stake-presets">
+      ${STAKE_PRESETS.map(v => `<button type="button" class="stake-preset ${v === currentStake ? 'active' : ''}" data-action="pick-stake-preset" data-val="${v}">${v.toLocaleString('ja-JP')}</button>`).join('')}
+    </div>
+    <form id="stake-form">
+      ${field('自由入力（100 pt以上、100 pt刻み）', 'stake', 'number', currentStake, 'required min="100" step="100" inputmode="numeric"')}
+      <p class="error" id="dialog-error" hidden></p>
+      <div class="actions-row" style="margin-top:16px">
+        <button type="button" class="btn-secondary" data-sheet-close>キャンセル</button>
+        <button type="submit" class="btn-primary">適用する</button>
+      </div>
+    </form>
+  `, async form => {
+    const stake = Number(new FormData(form).get('stake'));
+    await onApply(stake);
+    closeSheet();
+  });
+}
+
+/* ==========================================================================
+   Purchase Execution & Hold-to-Confirm
+   ========================================================================== */
 
 async function buy() {
-  if(busy||!ui.checkout)return;busy=true;const button=$('#purchase-hold');if(button)button.disabled=true;
+  if (busy || !ui.checkout) return;
+  busy = true;
+  const button = $('#purchase-hold');
+  if (button) button.disabled = true;
   try {
-    await saving;if(ui.saveFailure)throw new Error('未保存の入力があります。確認してから再実行してください。');
-    const order=await run('purchase',{preview:ui.checkout.preview,token:ui.checkout.token},false);
-    const t=state.tickets.find(t=>t.orderId===order.id);ui.checkout=null;go(`scope/${encodeURIComponent(t.scope)}`);toast('購入しました');
-  } catch(error){errorMessage(error);if(button)button.disabled=false;}finally{busy=false;}
-}
-function bindHold() {
-  const button=$('#purchase-hold');if(!button||button.disabled)return;let timer=null,started=0,complete=false;
-  const cancel=()=>{clearTimeout(timer);timer=null;button.classList.remove('holding');};
-  const start=event=>{
-    if(busy||button.disabled||document.hidden||event.button>0)return;
-    cancel();started=performance.now();complete=false;button.classList.add('holding');
-    if(event.pointerId!=null)button.setPointerCapture(event.pointerId);
-    timer=setTimeout(()=>{if(document.hidden||performance.now()-started<990)return;complete=true;cancel();buy();},1000);
-  };
-  button.addEventListener('pointerdown',start);button.addEventListener('pointerup',cancel);button.addEventListener('pointercancel',cancel);button.addEventListener('lostpointercapture',cancel);button.addEventListener('contextmenu',e=>e.preventDefault());
-  button.addEventListener('keydown',e=>{if([' ','Enter'].includes(e.key)&&!e.repeat){e.preventDefault();start(e);}});
-  button.addEventListener('keyup',e=>{if([' ','Enter'].includes(e.key)){e.preventDefault();if(!complete)cancel();}});
-  document.addEventListener('visibilitychange',cancel,{once:true});
+    await saving;
+    if (ui.saveFailure) throw new Error('未保存の入力があります。確認してから再実行してください。');
+    const order = await run('purchase', { preview: ui.checkout.preview, token: ui.checkout.token }, false);
+    const t = state.tickets.find(t => t.orderId === order.id);
+    ui.checkout = null;
+    go(`scope/${encodeURIComponent(t.scope)}`);
+    toast('購入しました');
+  } catch (error) {
+    errorMessage(error);
+    if (button) button.disabled = false;
+  } finally {
+    busy = false;
+  }
 }
 
-document.addEventListener('click',async event=>{
-  const target=event.target.closest('[data-route],[data-action]');if(!target)return;
-  if(target.dataset.route){go(target.dataset.route);return;}
-  const action=target.dataset.action,id=target.dataset.id,key=target.dataset.scope;
+function bindHold() {
+  const button = $('#purchase-hold');
+  if (!button || button.disabled) return;
+  let timer = null, started = 0, complete = false;
+  const cancel = () => { clearTimeout(timer); timer = null; button.classList.remove('holding'); };
+  const start = event => {
+    if (busy || button.disabled || document.hidden || event.button > 0) return;
+    cancel();
+    started = performance.now();
+    complete = false;
+    button.classList.add('holding');
+    if (event.pointerId != null) button.setPointerCapture(event.pointerId);
+    timer = setTimeout(() => {
+      if (document.hidden || performance.now() - started < 990) return;
+      complete = true; cancel(); buy();
+    }, 1000);
+  };
+  button.addEventListener('pointerdown', start);
+  button.addEventListener('pointerup', cancel);
+  button.addEventListener('pointercancel', cancel);
+  button.addEventListener('lostpointercapture', cancel);
+  button.addEventListener('contextmenu', e => e.preventDefault());
+  button.addEventListener('keydown', e => { if ([' ', 'Enter'].includes(e.key) && !e.repeat) { e.preventDefault(); start(e); } });
+  button.addEventListener('keyup', e => { if ([' ', 'Enter'].includes(e.key)) { e.preventDefault(); if (!complete) cancel(); } });
+  document.addEventListener('visibilitychange', cancel, { once: true });
+}
+
+/* ==========================================================================
+   Event Delegation (Click, Change, Input, IME, Submit)
+   ========================================================================== */
+
+document.addEventListener('compositionstart', () => { composingIME = true; });
+document.addEventListener('compositionend', event => {
+  composingIME = false;
+  const target = event.target;
+  if (target?.id === 'race-search') {
+    ui.raceSearch = target.value;
+    const list = $('#races-list');
+    if (list) list.innerHTML = renderRacesListHTML();
+  } else if (target?.id === 'history-search') {
+    ui.history.search = target.value;
+    const list = $('#history-list');
+    if (list) list.innerHTML = renderHistoryListHTML();
+  }
+});
+
+document.addEventListener('click', async event => {
+  const target = event.target.closest('[data-route],[data-action]');
+  if (!target) return;
+  if (target.dataset.route) { go(target.dataset.route); return; }
+  const action = target.dataset.action, id = target.dataset.id, key = target.dataset.scope;
   try {
-    if(action==='program-buy'){
-      if(ui.openingProgram)return;ui.openingProgram=true;
-      try{const program=gameCalendar.programs.find(p=>p.id===id);if(!program)throw new Error('レースが見つかりません。');const day=jpDay(Date.now());let r=state.races.find(r=>originOf(r)?.programId===id&&r.date===day&&!isSettled(state,r.id));if(!r){r=raceFromProgram(program,{day});const used=new Set(state.races.filter(x=>x.date===day&&x.venue===r.venue).map(x=>x.number));r.number=Array.from({length:99},(_,i)=>i+1).find(n=>!used.has(n));if(!r.number)throw new Error('この開催のレース数が上限です。開催日を変更してください。');await run('raceSave',r,false);}go('compose/'+r.id);}finally{ui.openingProgram=false;}return;
+    if (action === 'back') { await goBack(target.dataset.fallback || 'races'); return; }
+    if (action === 'theme') { setTheme(target.dataset.value); render(); return; }
+
+    /* Races Controls */
+    if (action === 'week-step') {
+      const p = state.preferences;
+      const cur = gamePeriod(p.gameMonth, p.gameWeek);
+      const idx = gameCalendar.periods.findIndex(slot => slot.id === cur.id);
+      const next = gameCalendar.periods[(idx + Number(target.dataset.delta) + gameCalendar.periods.length) % gameCalendar.periods.length];
+      await run('preferences', { gameMonth: next.month, gameWeek: next.week, gameVenue: '' });
+      return;
     }
-    if(action==='game-current'){const period=currentGamePeriod();await run('preferences',{gameMonth:period.month,gameWeek:period.week,gameVenue:'',gameCategory:'',gameCondition:''});return;}
-    if(action==='today'){await run('preferences',{date:jpDay(Date.now()),category:'',venue:''});return;}
-    if(action==='number'){
-      const c=ui.compose,n=Number(target.dataset.number),selected=c.groups[c.active];
-      if(selected.includes(n))c.groups[c.active]=selected.filter(v=>v!==n);else c.groups[c.active]=(c.method==='normal'&&TYPES[c.kind].size>1?[n]:[...selected,n]).sort((a,b)=>a-b);
-      const y=window.scrollY;render();window.scrollTo({top:y});return;
+    if (action === 'open-period-sheet') { openPeriodSheet(); return; }
+    if (action === 'sheet-current-week') {
+      const period = currentGamePeriod();
+      closeSheet();
+      await run('preferences', { gameMonth: period.month, gameWeek: period.week, gameVenue: '' });
+      return;
     }
-    if(action==='group'){ui.compose.active=Number(target.dataset.index);render();return;}
-    if(action==='draft-add'){
-      const c=ui.compose,r=state.races.find(r=>r.id===c.raceIds[0]),max=c.kind==='win5'?30:c.kind==='bracket'?8:r?.category==='overseas'?30:18;
-      const result=generate(c.kind,c.method,c.groups.slice(0,groupCount(c)),max);
-      const count=await run('draftAdd',{lines:result.map(numbers=>({id:uid(),raceIds:c.raceIds.slice(),kind:c.kind,numbers,stake:100}))},false);
-      toast(`${count}点追加`);go('cart');return;
+    if (action === 'sheet-apply-period') {
+      const m = Number($('#sheet-month')?.value || 1);
+      const w = Number($('#sheet-week')?.value || 1);
+      const period = gamePeriod(m, w);
+      closeSheet();
+      await run('preferences', { gameMonth: period.month, gameWeek: period.week, gameVenue: '' });
+      return;
     }
-    if(action==='draft-delete'){await run('draftDelete',{id});return;}
-    if(action==='stake'){
-      const d=state.drafts.find(d=>d.id===id);$('#dialog-body').innerHTML=`<h2>購入ポイントを変更</h2><form id="stake-form">${field('100 pt以上、100 pt刻み','stake','number',d.stake,'required min="100" step="100" inputmode="numeric"')}<p class="error" id="dialog-error" hidden></p><div class="actions"><button type="button" class="secondary" data-dialog="cancel">キャンセル</button><button type="submit" class="primary">保存</button></div></form>`;
-      dialogHandler=async form=>{await run('draftStake',{id,stake:Number(new FormData(form).get('stake'))});closeDialog(true);};dialog.showModal();return;
+    if (action === 'open-race-filter') { openRaceFilterSheet(); return; }
+    if (action === 'sheet-apply-race-filter') {
+      const gameCategory = $('#sheet-game-category')?.value || '';
+      const gameVenue = $('#sheet-game-venue')?.value || '';
+      const gameCondition = $('#sheet-game-condition')?.value || '';
+      closeSheet();
+      await run('preferences', { gameCategory, gameVenue, gameCondition });
+      return;
     }
-    if(action==='checkout'){await run('refresh',{},false);ui.checkout={token:uid(),preview:preview(state,Date.now())};go('checkout');return;}
-    if(action==='accessible-purchase'){if(await ask('購入を確定しますか？',`${pt(ui.checkout.preview.total)}で購入します。`,'購入を確定'))await buy();return;}
-    if(action==='race-delete'){
-      if(await ask('手動レースを削除しますか？','このレースと購入予定を削除します。購入済みの場合は削除できません。','削除する',true)){await run('raceDelete',{id},false);go('races');}return;
+    if (action === 'sheet-reset-race-filter' || action === 'race-filter-reset') {
+      closeSheet();
+      ui.raceSearch = '';
+      await run('preferences', { gameCategory: '', gameVenue: '', gameCondition: '' });
+      return;
     }
-    if(action==='judgment'){
-      await saving;if(ui.saveFailure)throw new Error('未保存の倍率があります。入力をやり直してください。');const d=settlementDraft(state,key,Date.now());
-      await run('settlementInput',{scope:key,lineId:id,input:{...d.inputs[id],judgment:target.dataset.value},baseVersion:d.baseVersion});return;
+    if (action === 'race-quick') {
+      const mode = target.dataset.mode;
+      if (mode === 'all') await run('preferences', { gameCategory: '', gameVenue: '', gameCondition: '' });
+      else if (mode === 'graded') await run('preferences', { gameCategory: '', gameVenue: '', gameCondition: 'graded' });
+      else if (mode === 'central') await run('preferences', { gameCategory: 'central', gameVenue: '', gameCondition: '' });
+      else if (mode === 'local') await run('preferences', { gameCategory: 'local', gameVenue: '', gameCondition: '' });
+      return;
     }
-    if(action==='mark-loss'){await saving;const d=settlementDraft(state,key,Date.now());await run('markLoss',{scope:key,baseVersion:d.baseVersion});return;}
-    if(action==='settle'){
-      await saving;if(ui.saveFailure)throw new Error('未保存の入力があります。再入力してから確定してください。');
-      const d=settlementDraft(state,key,Date.now()),total=settlementTotal(key);if(total===null)throw new Error('判定・倍率をすべて確認してください。');
-      if(!await ask(state.settlements[key]?'差額を記録して修正しますか？':'精算を確定しますか？',`払戻合計は${pt(total)}です。${state.settlements[key]?`台帳には差額${pt(total-state.settlements[key].total)}だけ記録します。`:'購入ポイントは精算時に再度引きません。'}`,'確定する'))return;
-      const receipt=await run('settle',{scope:key,baseVersion:d.baseVersion,token:ui.settlementToken},false);
-      if(receipt.first&&receipt.winningIds.length){animationContext={receipt,scope:key,index:0};go('machine');}else{render();toast('精算と残高を保存しました。');}return;
+    if (action === 'remove-race-chip') {
+      const k = target.dataset.key;
+      const patch = { [k]: '' };
+      if (k === 'gameCategory') patch.gameVenue = '';
+      await run('preferences', patch);
+      return;
     }
-    if(action==='share-ticket'){target.disabled=true;try{const status=await shareTicket(state.tickets.find(t=>t.id===id),Number(target.dataset.page));if(status==='downloaded')toast('券面PNGを保存しました。');}finally{target.disabled=false;}return;}
-    if(action==='machine-skip'){const key=animationContext?.scope;animationContext=null;go(key?`scope/${encodeURIComponent(key)}`:'purchased');return;}
-    if(action==='analysis-period'){ui.analysis.period=target.dataset.value;render();return;}
-    if(action==='analysis-balance'){ui.analysis.balance=target.dataset.value==='true';render();return;}
-    if(action==='analysis-bars'){ui.analysis.bars=target.dataset.value==='true';render();return;}
-    if(action==='persist'){const ok=await navigator.storage?.persist?.();toast(ok?'保存データの保持が許可されました。':'保持の保証はできません。サイトデータを消さず、同じアイコンから利用してください。');return;}
-    if(action==='update-app'){await saving;workerRegistration?.waiting?.postMessage('ACTIVATE_UPDATE');navigator.serviceWorker.addEventListener('controllerchange',()=>location.reload(),{once:true});return;}
-    if(action==='reset-first'){
-      if(!await ask('全データを初期化しますか？','購入・精算・履歴・下書き・手動レースを削除します。保存済みの画像には触れません。','最終確認へ',true))return;
-      if(!await ask('この操作は取り消せません','バックアップがないため復元できません。初期元本10,000 ptで新しく開始します。','全データを削除して開始',true))return;
-      await saving;await run('reset',{},false);ui.compose=null;ui.checkout=null;animationContext=null;go('races');toast('10,000 ptで新しく開始しました。');return;
+    if (action === 'clear-race-search') { ui.raceSearch = ''; render(); $('#race-search')?.focus(); return; }
+    if (action === 'game-current') {
+      const period = currentGamePeriod();
+      await run('preferences', { gameMonth: period.month, gameWeek: period.week, gameVenue: '', gameCategory: '', gameCondition: '' });
+      return;
     }
-  }catch(error){errorMessage(error);}
+    if (action === 'today') { await run('preferences', { date: jpDay(Date.now()), category: '', venue: '' }); return; }
+
+    /* Program Buy Direct */
+    if (action === 'program-buy') {
+      if (ui.openingProgram) return;
+      ui.openingProgram = true;
+      try {
+        const program = gameCalendar.programs.find(p => p.id === id);
+        if (!program) throw new Error('レースが見つかりません。');
+        const day = jpDay(Date.now());
+        let r = state.races.find(r => originOf(r)?.programId === id && r.date === day && !isSettled(state, r.id));
+        if (!r) {
+          r = raceFromProgram(program, { day });
+          const used = new Set(state.races.filter(x => x.date === day && x.venue === r.venue).map(x => x.number));
+          r.number = Array.from({ length: 99 }, (_, i) => i + 1).find(n => !used.has(n));
+          if (!r.number) throw new Error('この開催のレース数が上限です。開催日を変更してください。');
+          await run('raceSave', r, false);
+        }
+        go('compose/' + r.id);
+      } finally { ui.openingProgram = false; }
+      return;
+    }
+
+    /* Editor Quick Presets */
+    if (action === 'preset-number') {
+      const input = document.querySelector('#race-form input[name="number"]');
+      if (input) { input.value = target.dataset.val; ui.editDirty = true; }
+      document.querySelectorAll('[data-action="preset-number"]').forEach(b => b.setAttribute('aria-pressed', String(b === target)));
+      return;
+    }
+    if (action === 'preset-distance') {
+      const input = document.querySelector('#race-form input[name="distance"]');
+      if (input) { input.value = target.dataset.val; ui.editDirty = true; }
+      document.querySelectorAll('[data-action="preset-distance"]').forEach(b => b.setAttribute('aria-pressed', String(b === target)));
+      return;
+    }
+
+    /* Compose Controls (Incremental Update for Numbers!) */
+    if (action === 'bet-kind') {
+      ui.compose.kind = target.dataset.value;
+      ui.compose.method = allowedMethods(ui.compose.kind)[0];
+      ui.compose.groups = [[], [], [], [], []];
+      ui.compose.active = 0;
+      render();
+      return;
+    }
+    if (action === 'bet-method') {
+      ui.compose.method = target.dataset.value;
+      ui.compose.groups = [[], [], [], [], []];
+      ui.compose.active = 0;
+      render();
+      return;
+    }
+    if (action === 'number') {
+      const c = ui.compose;
+      const n = Number(target.dataset.number);
+      const selected = c.groups[c.active];
+      if (selected.includes(n)) c.groups[c.active] = selected.filter(v => v !== n);
+      else c.groups[c.active] = (c.method === 'normal' && TYPES[c.kind].size > 1 ? [n] : [...selected, n]).sort((a, b) => a - b);
+      syncComposeUI();
+      return;
+    }
+    if (action === 'compose-clear') {
+      ui.compose.groups[ui.compose.active] = [];
+      syncComposeUI();
+      return;
+    }
+    if (action === 'group') { ui.compose.active = Number(target.dataset.index); render(); return; }
+    if (action === 'draft-add') {
+      const c = ui.compose;
+      const r = state.races.find(r => r.id === c.raceIds[0]);
+      const max = c.kind === 'win5' ? 30 : c.kind === 'bracket' ? 8 : r?.category === 'overseas' ? 30 : 18;
+      const result = generate(c.kind, c.method, c.groups.slice(0, groupCount(c)), max);
+      const count = await run('draftAdd', { lines: result.map(numbers => ({ id: uid(), raceIds: c.raceIds.slice(), kind: c.kind, numbers, stake: 100 })) }, false);
+      go('cart');
+      toast(`${count}点を購入予定に追加`);
+      return;
+    }
+
+    /* Cart Controls */
+    if (action === 'draft-delete') { await run('draftDelete', { id }); return; }
+    if (action === 'stake-step') {
+      const d = state.drafts.find(x => x.id === id);
+      if (!d) return;
+      const next = Math.max(100, d.stake + Number(target.dataset.delta));
+      if (next !== d.stake) await run('draftStake', { id, stake: next });
+      return;
+    }
+    if (action === 'stake') {
+      const d = state.drafts.find(x => x.id === id);
+      if (!d) return;
+      openStakeSheet('購入ポイントを変更', d.stake, async stake => {
+        await run('draftStake', { id, stake });
+      });
+      return;
+    }
+    if (action === 'stake-bulk') {
+      const baseStake = state.drafts[0]?.stake || 100;
+      openStakeSheet('全点の金額を揃える', baseStake, async stake => {
+        const ids = state.drafts.map(d => d.id);
+        for (let i = 0; i < ids.length; i++) {
+          await run('draftStake', { id: ids[i], stake }, i === ids.length - 1);
+        }
+        toast(`全${ids.length}点を ${pt(stake)} に変更しました`);
+      });
+      return;
+    }
+    if (action === 'pick-stake-preset') {
+      const input = document.querySelector('#stake-form input[name="stake"]');
+      if (input) input.value = target.dataset.val;
+      document.querySelectorAll('.stake-preset').forEach(b => b.classList.toggle('active', b === target));
+      return;
+    }
+    if (action === 'checkout') {
+      await run('refresh', {}, false);
+      ui.checkout = { token: uid(), preview: preview(state, Date.now()) };
+      go('checkout');
+      return;
+    }
+    if (action === 'accessible-purchase') {
+      if (await ask('購入を確定しますか？', `${pt(ui.checkout.preview.total)}で購入します。`, '購入を確定')) await buy();
+      return;
+    }
+    if (action === 'race-delete') {
+      if (await ask('手動レースを削除しますか？', 'このレースと購入予定を削除します。購入済みの場合は削除できません。', '削除する', true)) {
+        ui.editDirty = false;
+        await run('raceDelete', { id }, false);
+        go('races');
+      }
+      return;
+    }
+
+    /* Settlement Controls */
+    if (action === 'judgment') {
+      await saving;
+      if (ui.saveFailure) throw new Error('未保存の倍率があります。入力をやり直してください。');
+      const d = settlementDraft(state, key, Date.now());
+      const y = window.scrollY;
+      await run('settlementInput', { scope: key, lineId: id, input: { ...d.inputs[id], judgment: target.dataset.value }, baseVersion: d.baseVersion });
+      window.scrollTo({ top: y });
+      if (target.dataset.value === 'win') {
+        const input = document.getElementById(`odds-${id}`);
+        if (input && !input.value) input.focus({ preventScroll: true });
+      }
+      return;
+    }
+    if (action === 'mark-loss') {
+      await saving;
+      const d = settlementDraft(state, key, Date.now());
+      await run('markLoss', { scope: key, baseVersion: d.baseVersion });
+      return;
+    }
+    if (action === 'settle') {
+      await saving;
+      if (ui.saveFailure) throw new Error('未保存の入力があります。再入力してから確定してください。');
+      const d = settlementDraft(state, key, Date.now());
+      const total = settlementTotal(key);
+      if (total === null) throw new Error('判定・倍率をすべて確認してください。');
+      const existing = state.settlements[key];
+      const msg = `払戻合計は ${pt(total)} です。${existing ? `台帳には差額 ${signedPt(total - existing.total)} だけ記録します。` : '購入ポイントは精算時に再度引きません。'}`;
+      if (!await ask(existing ? '差額を記録して修正しますか？' : '精算を確定しますか？', msg, '確定する')) return;
+      const receipt = await run('settle', { scope: key, baseVersion: d.baseVersion, token: ui.settlementToken }, false);
+      if (receipt.first && receipt.winningIds.length) {
+        animationContext = { receipt, scope: key, index: 0 };
+        go('machine');
+      } else {
+        render();
+        toast('精算と残高を保存しました');
+      }
+      return;
+    }
+    if (action === 'share-ticket') {
+      target.disabled = true;
+      try {
+        const status = await shareTicket(state.tickets.find(t => t.id === id), Number(target.dataset.page));
+        if (status === 'downloaded') toast('券面PNGを保存しました');
+      } finally { target.disabled = false; }
+      return;
+    }
+    if (action === 'machine-skip') {
+      const scope = animationContext?.scope;
+      animationContext = null;
+      go(scope ? `scope/${encodeURIComponent(scope)}` : 'purchased');
+      return;
+    }
+
+    /* History Controls */
+    if (action === 'open-history-filter') { openHistoryFilterSheet(); return; }
+    if (action === 'clear-history-search') { ui.history.search = ''; render(); $('#history-search')?.focus(); return; }
+    if (action === 'remove-history-chip') { ui.history[target.dataset.key] = ''; render(); return; }
+    if (action === 'history-reset') {
+      closeSheet();
+      ui.history = { search: '', status: '', outcome: '', kind: '', venue: '', from: '', to: '' };
+      render();
+      return;
+    }
+
+    /* Analysis Controls */
+    if (action === 'analysis-period') { ui.analysis.period = target.dataset.value; render(); return; }
+    if (action === 'analysis-balance') { ui.analysis.balance = target.dataset.value === 'true'; render(); return; }
+    if (action === 'analysis-bars') { ui.analysis.bars = target.dataset.value === 'true'; render(); return; }
+    if (action === 'analysis-dimension') { ui.analysis.dimension = target.dataset.value; render(); return; }
+
+    /* Settings Controls */
+    if (action === 'persist') {
+      const ok = await navigator.storage?.persist?.();
+      toast(ok ? '保存データの保持が許可されました' : 'ブラウザ側で自動保証はできません。サイトデータを消さずご利用ください');
+      return;
+    }
+    if (action === 'update-app') {
+      await saving;
+      workerRegistration?.waiting?.postMessage('ACTIVATE_UPDATE');
+      navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), { once: true });
+      return;
+    }
+    if (action === 'reset-first') {
+      if (!await ask('全データを初期化しますか？', '購入・精算・履歴・下書き・手動レースを削除します。保存済みの画像には触れません。', '最終確認へ', true)) return;
+      if (!await ask('この操作は取り消せません', 'バックアップがないため復元できません。初期元本10,000 ptで新しく開始します。', '全データを削除して開始', true)) return;
+      await saving;
+      await run('reset', {}, false);
+      ui.compose = null;
+      ui.checkout = null;
+      animationContext = null;
+      go('races');
+      toast('10,000 ptで新しく開始しました');
+      return;
+    }
+  } catch (error) {
+    errorMessage(error);
+  }
 });
-document.addEventListener('change',async event=>{
-  const target=event.target;
+
+document.addEventListener('change', async event => {
+  const target = event.target;
   try {
-    if(target.id==='game-month'){const period=gamePeriod(Number(target.value),state.preferences.gameWeek);await run('preferences',{gameMonth:period.month,gameWeek:period.week,gameVenue:''});return;}
-    if(target.id==='game-week'){await run('preferences',{gameWeek:Number(target.value),gameVenue:''});return;}
-    if(target.id==='game-category'){await run('preferences',{gameCategory:target.value,gameVenue:''});return;}
-    if(target.id==='game-venue'){await run('preferences',{gameVenue:target.value});return;}
-    if(target.id==='game-condition'){await run('preferences',{gameCondition:target.value});return;}
-    if(target.id==='race-date'){await run('preferences',{date:target.value||jpDay(Date.now()),venue:''});return;}
-    if(target.id==='race-category'){await run('preferences',{category:target.value,venue:''});return;}
-    if(target.id==='race-venue'){await run('preferences',{venue:target.value});return;}
-    if(target.id==='bet-kind'){ui.compose.kind=target.value;ui.compose.method=allowedMethods(target.value)[0];ui.compose.groups=[[],[],[],[],[]];ui.compose.active=0;render();return;}
-    if(target.id==='bet-method'){ui.compose.method=target.value;ui.compose.groups=[[],[],[],[],[]];ui.compose.active=0;render();return;}
-    if(target.dataset.win5Leg!=null){const i=Number(target.dataset.win5Leg);ui.compose.raceIds[i]=target.value;ui.compose.groups[i]=[];render();return;}
-    if(target.id==='analysis-anchor'){ui.analysis.anchor=target.value||jpDay(Date.now());render();return;}
-    if(target.id==='analysis-dimension'){ui.analysis.dimension=target.value;render();return;}
-  }catch(error){errorMessage(error);}
-});
-document.addEventListener('input',event=>{
-  const target=event.target;if(!target.matches('[data-odds-line]'))return;
-  const key=target.dataset.scope,lineId=target.dataset.oddsLine,d=settlementDraft(state,key,Date.now()),input={...d.inputs[lineId],odds:target.value};
-  const indicator=$('#save-state');if(indicator)indicator.textContent='保存中…';
-  saving=saving.then(async()=>{await run('settlementInput',{scope:key,lineId,input,baseVersion:d.baseVersion},false);ui.saveFailure=false;updateSettlementDisplay(key,lineId);if($('#save-state'))$('#save-state').textContent='保存済み';}).catch(error=>{ui.saveFailure=true;if($('#save-state'))$('#save-state').textContent='保存に失敗しました。再入力してください。';errorMessage(error);});
-});
-document.addEventListener('submit',async event=>{
-  const form=event.target;event.preventDefault();
-  try {
-    if(form.id==='stake-form'){try{await dialogHandler(form);}catch(error){$('#dialog-error').hidden=false;$('#dialog-error').textContent=error.message;}return;}
-    if(form.id==='history-form'){ui.history=Object.fromEntries(new FormData(form));render();return;}
-    if(form.id==='race-form'){
-      const f=new FormData(form),old=ui.editRace,get=name=>f.has(name)?f.get(name):old[name];
-      const r={...old,date:get('date'),category:get('category'),country:get('country'),venue:String(get('venue')).trim(),number:Number(get('number')),name:get('name'),surface:get('surface'),distance:get('distance')==null||get('distance')===''?null:Number(get('distance')),grade:get('grade')||null,class:get('class'),zone:get('zone')};
-      r.startAt=null;
-      await run('raceSave',r,false);go(`race/${r.id}`);toast('レースを保存しました。');return;
+    if (target.closest('#race-form')) ui.editDirty = true;
+    if (target.id === 'sheet-month') {
+      const m = Number(target.value);
+      const weeks = gameCalendar.periods.filter(slot => slot.month === m);
+      const weekSel = $('#sheet-week');
+      if (weekSel) weekSel.innerHTML = weeks.map(slot => `<option value="${slot.week}">第${slot.week}週</option>`).join('');
+      return;
     }
-  }catch(error){errorMessage(error);}
+    if (target.id === 'sheet-game-category') {
+      const p = state.preferences;
+      const period = gamePeriod(p.gameMonth, p.gameWeek);
+      const base = filterPrograms({ month: period.month, week: period.week, category: target.value });
+      const venues = [...new Set(base.map(r => r.venue))].sort((a, b) => a.localeCompare(b, 'ja'));
+      const venueSel = $('#sheet-game-venue');
+      if (venueSel) venueSel.innerHTML = `<option value="">すべて</option>${venues.map(v => `<option>${h(v)}</option>`).join('')}`;
+      return;
+    }
+    if (target.id === 'race-date') { await run('preferences', { date: target.value || jpDay(Date.now()), venue: '' }); return; }
+    if (target.id === 'race-category') { await run('preferences', { category: target.value, venue: '' }); return; }
+    if (target.id === 'race-venue') { await run('preferences', { venue: target.value }); return; }
+    if (target.dataset.win5Leg != null) {
+      const i = Number(target.dataset.win5Leg);
+      ui.compose.raceIds[i] = target.value;
+      ui.compose.groups[i] = [];
+      render();
+      return;
+    }
+    if (target.id === 'analysis-anchor') { ui.analysis.anchor = target.value || jpDay(Date.now()); render(); return; }
+  } catch (error) {
+    errorMessage(error);
+  }
 });
-window.addEventListener('hashchange',()=>{render();window.scrollTo({top:0});main.focus({preventScroll:true});});
-document.addEventListener('visibilitychange',async()=>{
-  if(document.hidden){if(currentRoute().page==='machine'){const key=animationContext?.scope;animationContext=null;if(key)go(`scope/${encodeURIComponent(key)}`);}return;}
-  if(store){try{await saving;await run('refresh',{},currentRoute().page!=='settle');}catch(error){errorMessage(error);}}
+
+document.addEventListener('input', event => {
+  const target = event.target;
+  if (target.closest('#race-form')) ui.editDirty = true;
+  if (target.id === 'race-search') {
+    if (composingIME) return;
+    ui.raceSearch = target.value;
+    const list = $('#races-list');
+    if (list) list.innerHTML = renderRacesListHTML();
+    return;
+  }
+  if (target.id === 'history-search') {
+    if (composingIME) return;
+    ui.history.search = target.value;
+    const list = $('#history-list');
+    if (list) list.innerHTML = renderHistoryListHTML();
+    return;
+  }
+  if (!target.matches('[data-odds-line]')) return;
+  const key = target.dataset.scope;
+  const lineId = target.dataset.oddsLine;
+  const d = settlementDraft(state, key, Date.now());
+  const input = { ...d.inputs[lineId], odds: target.value };
+  const indicator = $('#save-state');
+  if (indicator) indicator.textContent = '保存中…';
+  saving = saving.then(async () => {
+    await run('settlementInput', { scope: key, lineId, input, baseVersion: d.baseVersion }, false);
+    ui.saveFailure = false;
+    updateSettlementDisplay(key, lineId);
+    const pendingCount = scopeLines(state, key).filter(l => settlementDraft(state, key, Date.now()).inputs[l.id]?.judgment === 'pending').length;
+    if ($('#save-state')) $('#save-state').textContent = `${pendingCount ? `未判定 ${pendingCount}点` : '全点判定済み'} · 保存済み`;
+  }).catch(error => {
+    ui.saveFailure = true;
+    if ($('#save-state')) $('#save-state').textContent = '保存に失敗しました。再入力してください。';
+    errorMessage(error);
+  });
 });
-window.addEventListener('pageshow',async event=>{if(event.persisted&&store){try{await run('refresh');}catch(error){errorMessage(error);}}});
+
+document.addEventListener('submit', async event => {
+  const form = event.target;
+  event.preventDefault();
+  if (composingIME) return;
+  try {
+    if (form.id === 'stake-form') {
+      try { await sheetHandler?.(form); }
+      catch (error) { const err = $('#dialog-error'); if (err) { err.hidden = false; err.textContent = error.message; } }
+      return;
+    }
+    if (form.id === 'history-filter-form') {
+      const f = Object.fromEntries(new FormData(form));
+      ui.history = { ...ui.history, ...f };
+      closeSheet();
+      render();
+      return;
+    }
+    if (form.id === 'race-form') {
+      const f = new FormData(form), old = ui.editRace, get = name => f.has(name) ? f.get(name) : old[name];
+      const r = {
+        ...old, date: get('date'), category: get('category'), country: get('country'),
+        venue: String(get('venue')).trim(), number: Number(get('number')), name: get('name'),
+        surface: get('surface'), distance: get('distance') == null || get('distance') === '' ? null : Number(get('distance')),
+        grade: get('grade') || null, class: get('class'), zone: get('zone'), startAt: null
+      };
+      await run('raceSave', r, false);
+      ui.editDirty = false;
+      go(`race/${r.id}`);
+      toast('レースを保存しました');
+      return;
+    }
+  } catch (error) {
+    errorMessage(error);
+  }
+});
+
+/* ==========================================================================
+   iOS Safari Visual Viewport (Software Keyboard) & Offline Lifecycle
+   ========================================================================== */
+
+if (window.visualViewport) {
+  const syncViewport = () => {
+    const keyboardOpen = window.innerHeight - window.visualViewport.height > 120;
+    document.body.classList.toggle('keyboard-open', keyboardOpen);
+  };
+  window.visualViewport.addEventListener('resize', syncViewport);
+}
+
+document.addEventListener('focusin', event => {
+  const t = event.target;
+  if (t && (t.tagName === 'INPUT' || t.tagName === 'SELECT' || t.tagName === 'TEXTAREA')) {
+    setTimeout(() => {
+      if (document.activeElement === t && !t.closest('dialog')) {
+        t.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
+    }, 260);
+  }
+});
+
+function syncOfflineBanner() {
+  if (offlineBanner) offlineBanner.hidden = navigator.onLine !== false;
+}
+window.addEventListener('online', syncOfflineBanner);
+window.addEventListener('offline', syncOfflineBanner);
+syncOfflineBanner();
+
+window.addEventListener('hashchange', () => {
+  render();
+  window.scrollTo({ top: 0 });
+  main.focus({ preventScroll: true });
+});
+
+document.addEventListener('visibilitychange', async () => {
+  if (document.hidden) {
+    if (currentRoute().page === 'machine') {
+      const key = animationContext?.scope;
+      animationContext = null;
+      if (key) go(`scope/${encodeURIComponent(key)}`);
+    }
+    return;
+  }
+  if (store) {
+    try { await saving; await run('refresh', {}, currentRoute().page !== 'settle'); }
+    catch (error) { errorMessage(error); }
+  }
+});
+
+window.addEventListener('pageshow', async event => {
+  if (event.persisted && store) {
+    try { await run('refresh'); } catch (error) { errorMessage(error); }
+  }
+});
+
 async function boot() {
   try {
-    const base=new URL('.',location.href).pathname;
-    store=await LocalStore.open(`uma-points-v1:${base}`,catalog);const migrated=await store.update(s=>calendarMigration(s));state=migrated.state;await run('refresh',{},false);render();
-    if(store.channel)store.channel.onmessage=async()=>{try{state=await store.read();if(currentRoute().page!=='settle')render();}catch(error){errorMessage(error);}};
-    if('serviceWorker' in navigator){
-      try{workerRegistration=await navigator.serviceWorker.register('./sw.js',{scope:'./'});workerRegistration.addEventListener('updatefound',()=>{const installing=workerRegistration.installing;installing?.addEventListener('statechange',()=>{if(installing.state==='installed'&&navigator.serviceWorker.controller)toast('新しい版があります。設定から更新できます。');});});}catch{toast('オフライン保存を準備できませんでした。オンラインで利用できます。');}
+    const base = new URL('.', location.href).pathname;
+    store = await LocalStore.open(`uma-points-v1:${base}`, catalog);
+    const migrated = await store.update(s => calendarMigration(s));
+    state = migrated.state;
+    await run('refresh', {}, false);
+    render();
+    if (store.channel) {
+      store.channel.onmessage = async () => {
+        try { state = await store.read(); if (currentRoute().page !== 'settle') render(); }
+        catch (error) { errorMessage(error); }
+      };
     }
-  }catch(error){$('#header').innerHTML='<h1>うまポイント</h1>';main.innerHTML=`<div class="section"><h2>保存データを開けません</h2><p class="error">${h(error.message)}</p><button class="secondary" id="retry-open">再読み込み</button></div>`;$('#retry-open').onclick=()=>location.reload();}
+    if ('serviceWorker' in navigator) {
+      try {
+        workerRegistration = await navigator.serviceWorker.register('./sw.js', { scope: './' });
+        workerRegistration.addEventListener('updatefound', () => {
+          const installing = workerRegistration.installing;
+          installing?.addEventListener('statechange', () => {
+            if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+              toast('新しい版があります。設定から更新できます');
+            }
+          });
+        });
+      } catch {
+        toast('オフライン保存を準備できませんでした');
+      }
+    }
+  } catch (error) {
+    $('#header').innerHTML = '<h1>うまポイント</h1>';
+    main.innerHTML = `<div class="group group-pad"><h2>保存データを開けません</h2><p class="error">${h(error.message)}</p><button type="button" class="btn-secondary full" id="retry-open">再読み込み</button></div>`;
+    $('#retry-open').onclick = () => location.reload();
+  }
 }
+
 boot();
