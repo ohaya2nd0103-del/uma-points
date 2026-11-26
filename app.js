@@ -21,6 +21,7 @@ const offlineBanner = $('#offline-banner');
 
 const THEME_KEY = 'uma-points-theme';
 const STAKE_PRESETS = [100, 200, 300, 500, 1000, 2000, 3000, 5000];
+const MS_STAKE_MARKS = [100, 200, 300, 500, 1000, 3000, 5000];
 const DISTANCE_PRESETS = [1200, 1400, 1600, 1800, 2000, 2200, 2400];
 const COMMON_VENUES = [
   '東京', '中山', '京都', '阪神', '中京', '新潟', '福島', '小倉', '札幌', '函館',
@@ -44,13 +45,6 @@ const dateText = (value, zone = 'Asia/Tokyo') => value
   : '時刻未登録';
 const totalOf = lines => sum(lines.map(l => l.stake));
 const titleOf = r => `${r.venue} ${r.number}R`;
-const scopeTitle = key => {
-  const ticket = scopeTickets(state, key)[0];
-  if (!ticket) return 'レース';
-  if (ticket.kind === 'win5') return 'WIN5（5レース）';
-  const r = ticket.races[0];
-  return r.name ? `${titleOf(r)} ${r.name}` : titleOf(r);
-};
 const scopeShortTitle = key => {
   const ticket = scopeTickets(state, key)[0];
   if (!ticket) return 'レース';
@@ -69,6 +63,24 @@ const field = (label, name, type, value, extra = '') =>
 const kvRow = (label, value, valueClass = '') =>
   `<div class="kv-row"><span>${label}</span><span class="mono ${valueClass}">${value}</span></div>`;
 
+function yen100ToOdds(text) {
+  const s = String(text ?? '').trim();
+  if (!/^\d+$/.test(s)) return s;
+  const n = BigInt(s);
+  if (n <= 0n) return '0';
+  const whole = n / 100n;
+  const frac = String(n % 100n).padStart(2, '0').replace(/0+$/, '');
+  return frac ? `${whole}.${frac}` : `${whole}`;
+}
+
+function oddsToYen100(odds) {
+  const s = String(odds ?? '').trim();
+  if (!s) return '';
+  if (!/^\d+(?:\.\d{1,2})?$/.test(s)) return s;
+  const [w, f = ''] = s.split('.');
+  return String(BigInt(w + f.padEnd(2, '0')));
+}
+
 const icons = {
   ticket: '<path d="M3 7.5h18v3.2a1.8 1.8 0 0 0 0 3.6v3.2H3v-3.2a1.8 1.8 0 0 0 0-3.6V7.5Z"/><path d="M15 8v1.8m0 2.6v1.8m0 2.6v1"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>',
@@ -85,7 +97,8 @@ const icons = {
   calendar: '<rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M8 3.5V6.5M16 3.5V6.5M3.5 9.5h17"/>',
   trash: '<path d="M4.5 6.5h15M9.5 4h5M7 6.5l.8 12a1.5 1.5 0 0 0 1.5 1.4h5.4a1.5 1.5 0 0 0 1.5-1.4l.8-12"/>',
   cart: '<circle cx="9.5" cy="19" r="1.4"/><circle cx="17" cy="19" r="1.4"/><path d="M3.5 5h2.4l2.1 10h9.8l2-7.2H6.5"/>',
-  trophy: '<path d="M7 4.5h10v4a5 5 0 0 1-10 0v-4Z"/><path d="M7 6H4.5v2A2.5 2.5 0 0 0 7 10.5M17 6h2.5v2A2.5 2.5 0 0 1 17 10.5M12 13.5V18M8.5 19.5h7"/>'
+  trophy: '<path d="M7 4.5h10v4a5 5 0 0 1-10 0v-4Z"/><path d="M7 6H4.5v2A2.5 2.5 0 0 0 7 10.5M17 6h2.5v2A2.5 2.5 0 0 1 17 10.5M12 13.5V18M8.5 19.5h7"/>',
+  pencil: '<path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/><path d="m14.5 5.5 4 4"/>'
 };
 const icon = (name, cls = '') => `<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true">${icons[name]}</svg>`;
 
@@ -93,15 +106,17 @@ let state, store;
 let ui = {
   compose: null,
   raceSearch: '',
+  oddsMode: 'odds',
   history: { search: '', status: '', outcome: '', kind: '', venue: '', from: '', to: '' },
   analysis: { period: 'all', anchor: jpDay(Date.now()), dimension: 'category', balance: false, bars: false },
   checkout: null,
+  issuing: null,
   editRace: null,
   editDirty: false,
   navStack: [],
   currentHash: 'races'
 };
-let toastTimer, dialogResolve, sheetHandler, saving = Promise.resolve(), animationTimer, animationContext, workerRegistration;
+let toastTimer, dialogResolve, sheetHandler, saving = Promise.resolve(), animationTimer, animationFrame, animationContext, workerRegistration;
 let busy = false;
 let composingIME = false;
 
@@ -220,8 +235,7 @@ function empty(title, body = '', action = '') {
 
 function header(title, back = '') {
   const hdr = $('#header');
-  const isRoot = !back;
-  hdr.classList.toggle('is-root', isRoot);
+  hdr.classList.toggle('is-root', !back);
   const bal = balance(state);
   hdr.innerHTML = `${back ? `<button type="button" class="back" data-action="back" data-fallback="${h(back)}" aria-label="戻る">${icon('back')}<span>戻る</span></button>` : ''}<h1>${h(title)}</h1><button type="button" class="balance ${bal < 0 ? 'danger' : ''}" data-route="points" aria-label="保有ポイント ${pt(bal)}。増減履歴を開く"><small>残高</small>${pt(bal)}</button>`;
 }
@@ -230,7 +244,7 @@ function updateChrome(page) {
   const unsettledCount = purchasedScopes(false).length;
   const active = {
     race: 'races', program: 'races', dates: 'races', editor: 'races', compose: 'races',
-    win5: 'races', cart: 'races', checkout: 'races',
+    win5: 'races', cart: 'races', checkout: 'races', issuing: 'purchased',
     scope: ui.navStack.some(r => r.startsWith('history')) ? 'history' : 'purchased',
     ticket: ui.navStack.some(r => r.startsWith('history')) ? 'history' : 'purchased',
     settle: 'purchased', machine: 'purchased',
@@ -248,7 +262,7 @@ function updateChrome(page) {
     `<button type="button" data-route="${route}" class="${route === 'races' ? 'center' : ''}" ${active === route ? 'aria-current="page"' : ''}><span class="tab-icon-wrap">${icon(name)}${badge ? `<span class="tab-badge" aria-label="${badge}件未精算">${badge > 99 ? '99+' : badge}</span>` : ''}</span><span>${label}</span></button>`
   ).join('');
 
-  const hideDockPages = new Set(['compose', 'win5', 'cart', 'checkout', 'settle', 'machine', 'editor']);
+  const hideDockPages = new Set(['compose', 'win5', 'cart', 'checkout', 'issuing', 'settle', 'machine', 'editor']);
   const showDock = state.drafts.length > 0 && !hideDockPages.has(page);
   if (showDock) {
     const p = preview(state, Date.now());
@@ -268,6 +282,7 @@ function render() {
   if (!state) return;
   clearTimeout(animationTimer);
   animationTimer = null;
+  if (animationFrame) { cancelAnimationFrame(animationFrame); animationFrame = null; }
   const { page, id } = currentRoute();
   ui.currentHash = location.hash.slice(1) || 'races';
   if (page !== 'editor') ui.editDirty = false;
@@ -275,14 +290,15 @@ function render() {
   const pages = {
     races: renderRaces, dates: renderDateRaces, program: () => renderProgram(id),
     race: () => renderRace(id), editor: () => renderEditor(id), compose: () => renderCompose(id),
-    win5: renderWin5, cart: renderCart, checkout: renderCheckout, purchased: renderPurchased,
-    scope: () => renderScope(id), ticket: () => renderTicket(id), settle: () => renderSettlement(id),
-    history: renderHistory, analysis: renderAnalysis, settings: renderSettings,
-    points: renderPoints, machine: renderMachine
+    win5: renderWin5, cart: renderCart, checkout: renderCheckout, issuing: renderIssuing,
+    purchased: renderPurchased, scope: () => renderScope(id), ticket: () => renderTicket(id),
+    settle: () => renderSettlement(id), history: renderHistory, analysis: renderAnalysis,
+    settings: renderSettings, points: renderPoints, machine: renderMachine
   };
   try {
     (pages[page] || renderRaces)();
     bindHold();
+    bindMachineGesture();
   } catch (error) {
     header('読み込みエラー', 'races');
     main.innerHTML = `<div class="group group-pad"><p class="error">${h(error.message)}</p><div class="stack" style="margin-top:12px">${routeLink('races', 'レースへ戻る', 'btn-secondary full')}</div></div>`;
@@ -304,14 +320,24 @@ function raceRow(r) {
   return `<button type="button" class="race-row ${gCls ? `is-graded ${gCls}` : ''}" data-route="race/${h(r.id)}"><span class="race-num">${r.number}R</span><span class="race-info"><span class="race-name-line">${gradeBadge(r.grade)}<strong class="race-name">${h(r.name || titleOf(r))}</strong></span><span class="race-meta">${h(r.venue)} · ${h(SURFACES[r.surface])}${r.distance ? ` ${r.distance}m` : ''}${r.runners ? ` · ${r.runners}頭` : ''}</span></span><span class="race-tail"><span class="status-pill ${settled ? '' : 'positive'}">${settled ? '精算済' : '購入可'}</span><span class="chevron" aria-hidden="true">›</span></span></button>`;
 }
 
-function programRow(program) {
+function programRow(program, showPeriod = false) {
   const gCls = gradeClass(program.grade);
   const badge = gradeBadge(program.grade) || `<span class="class-badge">${h({ '新馬': '新馬', '未勝利': '未勝利', '1勝クラス': '1勝', '2勝クラス': '2勝', '3勝クラス': '3勝', OP: 'OP' }[program.condition] || program.condition)}</span>`;
-  return `<button type="button" class="race-row ${gCls ? `is-graded ${gCls}` : ''}" data-route="program/${h(program.id)}">${badge}<span class="race-info"><strong class="race-name">${h(program.name)}</strong><span class="race-meta">${program.category === 'local' ? '地方 · ' : ''}${h(program.venue)} · ${h(program.age)} · ${h(SURFACES[program.surface])} ${program.distance}m${program.symbols.length ? ' · ' + h(program.symbols.join('・')) : ''}</span></span><span class="chevron" aria-hidden="true">›</span></button>`;
+  const periodPrefix = showPeriod ? `${program.month}月${program.week}週 · ` : '';
+  return `<div class="race-row-wrap ${gCls ? `is-graded ${gCls}` : ''}">
+    <button type="button" class="race-row" data-route="program/${h(program.id)}">
+      ${badge}
+      <span class="race-info">
+        <strong class="race-name">${h(program.name)}</strong>
+        <span class="race-meta">${h(periodPrefix)}${program.category === 'local' ? '地方 · ' : ''}${h(program.venue)} · ${h(program.age)} · ${h(SURFACES[program.surface])} ${program.distance}m${program.symbols.length ? ' · ' + h(program.symbols.join('・')) : ''}</span>
+      </span>
+    </button>
+    <button type="button" class="row-quick-btn" data-action="program-buy" data-id="${h(program.id)}" aria-label="${h(program.name)}のマークシートを開く" ${balance(state) < 100 ? 'disabled' : ''}>${icon('pencil', 'sm')}<span>塗る</span></button>
+  </div>`;
 }
 
 /* ==========================================================================
-   1. Races Screen (Annual Calendar + Instant Search + Bottom Sheet Filter)
+   1. Races Screen (Annual Calendar + Cross-Year Search + Direct Marksheet)
    ========================================================================== */
 
 function getQuickMode(p) {
@@ -330,27 +356,53 @@ function activeRaceFilterCount(p) {
   return n;
 }
 
+function searchAllYearPrograms(query, p) {
+  const q = query.trim();
+  const seen = new Set();
+  const hits = [];
+  for (const slot of gameCalendar.periods) {
+    const matched = filterPrograms({
+      month: slot.month, week: slot.week,
+      category: p.gameCategory, venue: p.gameVenue, condition: p.gameCondition, search: q
+    });
+    for (const item of matched) {
+      if (!seen.has(item.id)) { seen.add(item.id); hits.push(item); }
+    }
+  }
+  return hits;
+}
+
 function renderRacesListHTML() {
   const p = state.preferences;
   const period = gamePeriod(p.gameMonth, p.gameWeek);
   const q = ui.raceSearch.trim();
+
+  if (q) {
+    const allHits = searchAllYearPrograms(q, p);
+    if (!allHits.length) {
+      return `<div class="group">${empty('該当するレースはありません', `年間1,871レースから「${h(q)}」が見つかりません。`, '<button type="button" class="btn-secondary btn-sm" data-action="race-filter-reset">条件をリセット</button>')}</div>`;
+    }
+    const shown = allHits.slice(0, 60);
+    return `<div class="block"><div class="section-header"><h2>年間検索の結果<span class="count">${allHits.length}件${allHits.length > 60 ? '（上位60件）' : ''}</span></h2></div><div class="group">${shown.map(item => programRow(item, true)).join('')}</div></div>`;
+  }
+
   const programs = filterPrograms({
     month: period.month, week: period.week,
-    category: p.gameCategory, venue: p.gameVenue, condition: p.gameCondition, search: q
+    category: p.gameCategory, venue: p.gameVenue, condition: p.gameCondition
   });
   const graded = programs.filter(r => r.class === 'graded');
   const others = programs.filter(r => r.class !== 'graded');
 
   if (!programs.length) {
-    return `<div class="group">${empty('該当するレースはありません', q ? `「${h(q)}」に一致するレースが${period.label}に見つかりません。` : '月・週・クラス・競馬場の条件を変更してください。', '<button type="button" class="btn-secondary btn-sm" data-action="race-filter-reset">条件をリセット</button>')}</div>`;
+    return `<div class="group">${empty('該当するレースはありません', '月・週・クラス・競馬場の条件を変更してください。', '<button type="button" class="btn-secondary btn-sm" data-action="race-filter-reset">条件をリセット</button>')}</div>`;
   }
 
   let html = '';
   if (graded.length) {
-    html += `<div class="block"><div class="section-header"><h2>今週の重賞<span class="count">${graded.length}</span></h2></div><div class="group">${graded.map(programRow).join('')}</div></div>`;
+    html += `<div class="block"><div class="section-header"><h2>今週の重賞<span class="count">${graded.length}</span></h2></div><div class="group">${graded.map(item => programRow(item, false)).join('')}</div></div>`;
   }
   if (others.length) {
-    html += `<div class="block"><div class="section-header"><h2>${graded.length ? 'その他のレース' : 'レース一覧'}<span class="count">${others.length}</span></h2></div><div class="group">${others.map(programRow).join('')}</div></div>`;
+    html += `<div class="block"><div class="section-header"><h2>${graded.length ? 'その他のレース' : 'レース一覧'}<span class="count">${others.length}</span></h2></div><div class="group">${others.map(item => programRow(item, false)).join('')}</div></div>`;
   }
   return html;
 }
@@ -387,7 +439,7 @@ function renderRaces() {
       <div class="search-row">
         <div class="search-box">
           ${icon('search', 'search-icon')}
-          <input id="race-search" type="search" value="${h(ui.raceSearch)}" placeholder="レース名・競馬場で検索" autocomplete="off" aria-label="レース名・競馬場で検索">
+          <input id="race-search" type="search" value="${h(ui.raceSearch)}" placeholder="年間1,871レースから検索" autocomplete="off" aria-label="レース名・競馬場で年間検索">
           ${ui.raceSearch ? `<button type="button" class="search-clear" data-action="clear-race-search" aria-label="検索をクリア">${icon('close', 'sm')}</button>` : ''}
         </div>
         <button type="button" class="filter-trigger ${fCount ? 'active' : ''}" data-action="open-race-filter" aria-label="詳細絞り込み">
@@ -490,7 +542,7 @@ function renderProgram(id) {
     </div>
 
     <div class="block stack">
-      <button type="button" class="btn-primary full" data-action="program-buy" data-id="${h(id)}" ${balance(state) < 100 ? 'disabled' : ''}>馬番・券種を選ぶ</button>
+      <button type="button" class="btn-primary full" data-action="program-buy" data-id="${h(id)}" ${balance(state) < 100 ? 'disabled' : ''}>${icon('pencil', 'sm')}<span>マークシートを塗る</span></button>
       ${routeLink(`editor/${encodeURIComponent('program:' + id)}`, '開催日・レース情報を設定する', 'btn-secondary full')}
     </div>
 
@@ -533,7 +585,7 @@ function renderDateRaces() {
     <div class="block">
       <div class="group">
         <button type="button" class="group-item" data-route="win5">
-          <span><strong>WIN5を選ぶ</strong><br><small>5レース横断の買い目を作成</small></span>
+          <span><strong>WIN5を選ぶ</strong><br><small>5レース横断のマークシートを作成</small></span>
           <span class="chevron" aria-hidden="true">›</span>
         </button>
       </div>
@@ -569,7 +621,7 @@ function renderRace(id) {
     </div>
 
     <div class="block stack">
-      ${settled ? '' : balance(state) >= 100 ? routeLink(`compose/${id}`, '馬番・券種を選ぶ', 'btn-primary full') : ''}
+      ${settled ? '' : balance(state) >= 100 ? routeLink(`compose/${id}`, `${icon('pencil', 'sm')}<span>マークシートを塗る</span>`, 'btn-primary full') : ''}
       <div class="actions-row">
         ${routeLink('cart', `購入予定 (${state.drafts.length})`, 'btn-secondary')}
         ${locked ? routeLink(`scope/${encodeURIComponent(scopeKey([id]))}`, '紙馬券・精算', 'btn-secondary') : routeLink(`editor/${id}`, 'レース編集', 'btn-secondary')}
@@ -638,14 +690,14 @@ function renderEditor(id) {
 }
 
 /* ==========================================================================
-   3. Compose & WIN5 — Marksheet 6-Col Grid + Zero-Jank Incremental Updates
+   3. Compose & WIN5 — Authentic Pegcil Marksheet Card
    ========================================================================== */
 
 function getComposer(id, win5 = false) {
   if (ui.compose?.key !== id) {
     ui.compose = {
       key: id, kind: win5 ? 'win5' : 'win', method: win5 ? 'formation' : 'normal',
-      active: 0, groups: [[], [], [], [], []], raceIds: win5 ? ['', '', '', '', ''] : [id]
+      stake: 100, active: 0, groups: [[], [], [], [], []], raceIds: win5 ? ['', '', '', '', ''] : [id]
     };
   }
   return ui.compose;
@@ -654,7 +706,7 @@ function groupCount(c) { return c.method === 'box' ? 1 : ['wheel', 'multi'].incl
 function groupName(c, index) {
   return c.kind === 'win5' ? `第${index + 1}` :
     ['wheel', 'multi'].includes(c.method) ? (index ? '相手' : '軸') :
-    c.method === 'box' ? '選択番号' :
+    c.method === 'box' ? 'ボックス' :
     TYPES[c.kind].ordered ? `${index + 1}着` : `${index + 1}頭目`;
 }
 function comboResult(c, max = 18) {
@@ -666,8 +718,22 @@ function numberGridHTML(c, max) {
   const isBracket = c.kind === 'bracket';
   const activeNums = c.groups[c.active];
   return `<div class="number-grid ${isBracket ? 'is-bracket' : ''}" id="number-grid">${Array.from({ length: max }, (_, i) => i + 1).map(n =>
-    `<button type="button" class="num-cell ${isBracket ? `waku waku-${n}` : ''}" aria-label="${n}${isBracket ? '枠' : '番'}" aria-pressed="${activeNums.includes(n)}" data-action="number" data-number="${n}">${String(n).padStart(2, '0')}</button>`
+    `<button type="button" class="num-cell ${isBracket ? `waku waku-${n}` : ''}" aria-label="${n}${isBracket ? '枠' : '番'}" aria-pressed="${activeNums.includes(n)}" data-action="number" data-number="${n}"><span class="ms-num-oval"><span>${String(n).padStart(2, '0')}</span></span></button>`
   ).join('')}</div>`;
+}
+
+function stakeMarksHTML(stake) {
+  const custom = !MS_STAKE_MARKS.includes(stake);
+  return `<div class="ms-stake-grid" id="ms-stake-grid" role="group" aria-label="1点あたりの購入ポイント">
+    ${MS_STAKE_MARKS.map(v => `<button type="button" class="ms-oval-btn" data-action="compose-stake" data-val="${v}" aria-pressed="${stake === v}"><span class="ms-oval"><span>${v.toLocaleString('ja-JP')}</span></span></button>`).join('')}
+    <button type="button" class="ms-oval-btn" data-action="compose-stake-custom" aria-pressed="${custom}"><span class="ms-oval"><span>${custom ? stake.toLocaleString('ja-JP') : '自由'}</span></span></button>
+  </div>`;
+}
+
+function comboPreviewHTML(c, lines) {
+  if (!lines.length) return '';
+  const sample = lines.slice(0, 18).map(nums => selectionText({ kind: c.kind, numbers: nums }));
+  return `<details class="ms-combo-preview"><summary><span>マーク済み買い目を確認（${lines.length}点）</span><span class="chevron" aria-hidden="true">›</span></summary><div class="ms-combo-chips">${sample.map(t => `<span class="ms-combo-chip">${h(t)}</span>`).join('')}${lines.length > 18 ? `<span class="ms-combo-chip">他 ${lines.length - 18}点</span>` : ''}</div></details>`;
 }
 
 function syncComposeUI() {
@@ -677,87 +743,125 @@ function syncComposeUI() {
   const max = c.kind === 'win5' ? 30 : c.kind === 'bracket' ? 8 : r?.category === 'overseas' ? 30 : 18;
   const result = comboResult(c, max);
   const activeNums = c.groups[c.active];
+  const gCount = groupCount(c);
 
   document.querySelectorAll('#number-grid .num-cell').forEach(btn => {
     const n = Number(btn.dataset.number);
     btn.setAttribute('aria-pressed', String(activeNums.includes(n)));
   });
 
-  const gCount = groupCount(c);
+  document.querySelectorAll('.group-tab').forEach(tab => {
+    const i = Number(tab.dataset.index);
+    tab.setAttribute('aria-pressed', String(c.active === i));
+  });
+
   for (let i = 0; i < gCount; i++) {
     const valEl = document.getElementById(`gt-val-${i}`);
-    if (valEl) valEl.textContent = c.groups[i].length ? c.groups[i].join('・') : '未選択';
+    if (valEl) valEl.textContent = c.groups[i].length ? c.groups[i].join('・') : '未マーク';
   }
-  const singleSummary = document.getElementById('single-selection-text');
-  if (singleSummary) {
-    singleSummary.textContent = activeNums.length ? `選択中：${activeNums.map(n => String(n).padStart(2, '0')).join('・')}` : '番号をタップして選択';
+  const activeTitle = document.getElementById('ms-num-label');
+  if (activeTitle) {
+    activeTitle.textContent = c.kind === 'win5'
+      ? `${r ? titleOf(r) : '対象レース'} の馬番をマーク`
+      : `② ${c.kind === 'bracket' ? '枠番' : '馬番'}${gCount > 1 ? `（${groupName(c, c.active)}をマーク）` : 'をマーク'}`;
   }
+  const previewWrap = document.getElementById('ms-preview-wrap');
+  if (previewWrap) previewWrap.innerHTML = comboPreviewHTML(c, result.lines);
 
+  const totalStake = result.lines.length * c.stake;
   const countEl = $('#combo-count');
-  if (countEl) countEl.textContent = `${result.lines.length}点 · ${pt(result.lines.length * 100)}`;
+  if (countEl) countEl.textContent = `${result.lines.length}点 · ${pt(totalStake)}`;
+  const subEl = $('#combo-sub');
+  if (subEl) subEl.textContent = `1点 ${pt(c.stake)}${totalStake > balance(state) ? '（残高不足）' : ''}`;
 
+  const validWin5 = c.kind !== 'win5' || (new Set(c.raceIds).size === 5 && !c.raceIds.includes(''));
+  const enabled = Boolean(result.lines.length && validWin5);
   const addBtn = $('[data-action="draft-add"]');
-  if (addBtn) {
-    const validWin5 = c.kind !== 'win5' || (new Set(c.raceIds).size === 5 && !c.raceIds.includes(''));
-    addBtn.disabled = !(result.lines.length && validWin5);
-  }
+  if (addBtn) addBtn.disabled = !enabled;
+  const buyBtn = $('[data-action="draft-buy-now"]');
+  if (buyBtn) buyBtn.disabled = !enabled || totalStake > balance(state);
 }
 
 function renderCompose(id) {
   const r = state.races.find(r => r.id === id);
   if (!r) throw new Error('レースが見つかりません。');
-  header('買い目を選ぶ', `race/${id}`);
+  header('マークシート', `race/${id}`);
   const c = getComposer(id);
   const max = c.kind === 'bracket' ? 8 : r.category === 'overseas' ? 30 : 18;
   const result = comboResult(c, max);
   const availKinds = Object.entries(TYPES).filter(([kind]) => kind !== 'win5' && (!r.confirmedKinds || r.confirmedKinds.includes(kind)));
   const methods = allowedMethods(c.kind);
   const gCount = groupCount(c);
+  const totalStake = result.lines.length * c.stake;
 
   main.innerHTML = `
-    <div class="compose-header">
-      <h2>${h(titleOf(r))}${r.name ? ` · ${h(r.name)}` : ''}</h2>
-      ${state.drafts.length ? routeLink('cart', `予定(${state.drafts.length})`, 'btn-ghost btn-sm') : ''}
-    </div>
-
-    <div class="block">
-      <div class="kind-grid" id="bet-kind" role="group" aria-label="券種">
-        ${availKinds.map(([kind, meta]) => `<button type="button" class="kind-btn" data-action="bet-kind" data-value="${kind}" aria-pressed="${c.kind === kind}">${h(meta.name)}</button>`).join('')}
+    ${warning()}
+    <div class="marksheet band-${c.method}">
+      <div class="ms-head">
+        <div class="ms-head-title">
+          <small>MARK CARD · ${h(METHODS[c.method])}</small>
+          <strong>${h(titleOf(r))}${r.name ? ` · ${h(r.name)}` : ''}</strong>
+        </div>
+        <span class="ms-pegcil-badge">${icon('pencil', 'sm')}<span>ペグシル</span></span>
       </div>
-      ${methods.length > 1 ? `<div class="segments" id="bet-method" style="margin-top:8px" role="group" aria-label="購入方式">${methods.map(m => `<button type="button" data-action="bet-method" data-value="${m}" aria-pressed="${c.method === m}">${h(METHODS[m])}</button>`).join('')}</div>` : ''}
-      ${gCount > 1 ? `<div class="group-tabs" role="group" aria-label="選択欄">${Array.from({ length: gCount }, (_, i) => `<button type="button" class="group-tab" aria-pressed="${c.active === i}" data-action="group" data-index="${i}"><span class="gt-label">${groupName(c, i)}</span><span class="gt-vals" id="gt-val-${i}">${c.groups[i].length ? c.groups[i].join('・') : '未選択'}</span></button>`).join('')}</div>` : ''}
-    </div>
 
-    <div class="block">
-      <div class="section-header">
-        <h2>${c.kind === 'bracket' ? '枠番号を選択' : '馬番を選択'}${gCount > 1 ? `（${groupName(c, c.active)}）` : ''}</h2>
-        <button type="button" class="btn-ghost btn-sm" data-action="compose-clear">クリア</button>
+      <div class="ms-body">
+        <div class="ms-section">
+          <div class="ms-sec-head">
+            <span class="ms-sec-label">① 式別（券種）</span>
+            ${state.drafts.length ? routeLink('cart', `予定(${state.drafts.length})`, 'btn-ghost btn-sm') : ''}
+          </div>
+          <div class="ms-kind-grid" id="bet-kind" role="group" aria-label="券種">
+            ${availKinds.map(([kind, meta]) => `<button type="button" class="ms-oval-btn" data-action="bet-kind" data-value="${kind}" aria-pressed="${c.kind === kind}"><span class="ms-oval"><span>${h(meta.name)}</span></span></button>`).join('')}
+          </div>
+          ${methods.length > 1 ? `<div class="segments" id="bet-method" style="margin-top:8px" role="group" aria-label="購入方式">${methods.map(m => `<button type="button" data-action="bet-method" data-value="${m}" aria-pressed="${c.method === m}">${h(METHODS[m])}</button>`).join('')}</div>` : ''}
+        </div>
+
+        <div class="ms-section">
+          <div class="ms-sec-head">
+            <span class="ms-sec-label" id="ms-num-label">② ${c.kind === 'bracket' ? '枠番' : '馬番'}${gCount > 1 ? `（${groupName(c, c.active)}をマーク）` : 'をマーク'}</span>
+            <button type="button" class="ms-sec-clear" data-action="compose-clear">消しゴム</button>
+          </div>
+          ${gCount > 1 ? `<div class="group-tabs" style="margin-top:0;margin-bottom:10px" role="group" aria-label="マーク欄の切替">${Array.from({ length: gCount }, (_, i) => `<button type="button" class="group-tab" aria-pressed="${c.active === i}" data-action="group" data-index="${i}"><span class="gt-label">${groupName(c, i)}</span><span class="gt-vals" id="gt-val-${i}">${c.groups[i].length ? c.groups[i].join('・') : '未マーク'}</span></button>`).join('')}</div>` : ''}
+          ${numberGridHTML(c, max)}
+        </div>
+
+        <div class="ms-section">
+          <div class="ms-sec-head">
+            <span class="ms-sec-label">③ 1点あたり金額（pt）</span>
+          </div>
+          ${stakeMarksHTML(c.stake)}
+          <div id="ms-preview-wrap">${comboPreviewHTML(c, result.lines)}</div>
+        </div>
       </div>
-      ${gCount === 1 ? `<p class="muted" id="single-selection-text" style="font-size:12px;margin:0 2px 8px">${c.groups[0].length ? `選択中：${c.groups[0].map(n => String(n).padStart(2, '0')).join('・')}` : '番号をタップして選択'}</p>` : ''}
-      ${numberGridHTML(c, max)}
     </div>
 
     <div class="sticky-action">
       ${errorBox()}
       <div class="sticky-bar-row">
         <div class="sticky-meta">
-          <span class="sm-sub">生成される買い目</span>
-          <span class="sm-val" id="combo-count">${result.lines.length}点 · ${pt(result.lines.length * 100)}</span>
+          <span class="sm-sub" id="combo-sub">1点 ${pt(c.stake)}${totalStake > balance(state) ? '（残高不足）' : ''}</span>
+          <span class="sm-val" id="combo-count">${result.lines.length}点 · ${pt(totalStake)}</span>
         </div>
-        <button type="button" class="btn-primary sticky-cta" data-action="draft-add" ${!result.lines.length ? 'disabled' : ''}>予定に追加</button>
+        <div class="sticky-cta-pair">
+          <button type="button" class="btn-secondary" data-action="draft-add" ${!result.lines.length ? 'disabled' : ''}>予定へ</button>
+          <button type="button" class="btn-primary" data-action="draft-buy-now" ${!result.lines.length || totalStake > balance(state) ? 'disabled' : ''}>発券へ</button>
+        </div>
       </div>
     </div>
   `;
 }
 
 function renderWin5() {
-  header('WIN5', 'races');
+  header('WIN5 マークシート', 'races');
   const c = getComposer('win5', true);
   const races = state.races
     .filter(r => !isSettled(state, r.id) && (!r.confirmedKinds || r.confirmedKinds.includes('win5')))
     .sort((a, b) => a.date.localeCompare(b.date) || a.venue.localeCompare(b.venue, 'ja') || a.number - b.number);
   const selected = races.find(r => r.id === c.raceIds[c.active]);
   const result = comboResult(c, 30);
+  const totalStake = result.lines.length * c.stake;
+  const ready = Boolean(result.lines.length && new Set(c.raceIds).size === 5 && !c.raceIds.includes(''));
 
   main.innerHTML = `
     <div class="block">
@@ -767,33 +871,48 @@ function renderWin5() {
       </div>
     </div>
 
-    <div class="block">
-      <div class="group-tabs" role="group" aria-label="対象レース切替">
-        ${Array.from({ length: 5 }, (_, i) => `<button type="button" class="group-tab" data-action="group" data-index="${i}" aria-pressed="${c.active === i}"><span class="gt-label">第${i + 1}</span><span class="gt-vals" id="gt-val-${i}">${c.groups[i].length ? c.groups[i].join('・') : '未選択'}</span></button>`).join('')}
+    <div class="marksheet band-formation">
+      <div class="ms-head">
+        <div class="ms-head-title">
+          <small>MARK CARD · WIN5</small>
+          <strong>${selected ? h(titleOf(selected)) : '対象レースを選択'}</strong>
+        </div>
+        <span class="ms-pegcil-badge">${icon('pencil', 'sm')}<span>ペグシル</span></span>
       </div>
-    </div>
-
-    <div class="block">
-      ${selected
-        ? `<div class="section-header"><h2>${h(titleOf(selected))} の馬番</h2><button type="button" class="btn-ghost btn-sm" data-action="compose-clear">クリア</button></div>${numberGridHTML(c, selected.category === 'overseas' ? 30 : 18)}`
-        : `<div class="group">${empty('対象レースを選択', '開催日を設定した未精算のレースが候補に表示されます。')}</div>`}
+      <div class="ms-body">
+        <div class="ms-section">
+          <div class="group-tabs" style="margin-top:0;margin-bottom:10px" role="group" aria-label="対象レース切替">
+            ${Array.from({ length: 5 }, (_, i) => `<button type="button" class="group-tab" data-action="group" data-index="${i}" aria-pressed="${c.active === i}"><span class="gt-label">第${i + 1}</span><span class="gt-vals" id="gt-val-${i}">${c.groups[i].length ? c.groups[i].join('・') : '未マーク'}</span></button>`).join('')}
+          </div>
+          ${selected
+            ? `<div class="ms-sec-head"><span class="ms-sec-label" id="ms-num-label">${h(titleOf(selected))} の馬番をマーク</span><button type="button" class="ms-sec-clear" data-action="compose-clear">消しゴム</button></div>${numberGridHTML(c, selected.category === 'overseas' ? 30 : 18)}`
+            : empty('対象レースを選択', '上で第1〜第5対象レースを選ぶと馬番マーク欄が表示されます。')}
+        </div>
+        <div class="ms-section">
+          <div class="ms-sec-head"><span class="ms-sec-label">1点あたり金額（pt）</span></div>
+          ${stakeMarksHTML(c.stake)}
+        </div>
+      </div>
     </div>
 
     <div class="sticky-action">
       ${errorBox()}
       <div class="sticky-bar-row">
         <div class="sticky-meta">
-          <span class="sm-sub">WIN5 買い目</span>
-          <span class="sm-val" id="combo-count">${result.lines.length}点 · ${pt(result.lines.length * 100)}</span>
+          <span class="sm-sub" id="combo-sub">1点 ${pt(c.stake)}</span>
+          <span class="sm-val" id="combo-count">${result.lines.length}点 · ${pt(totalStake)}</span>
         </div>
-        <button type="button" class="btn-primary sticky-cta" data-action="draft-add" ${result.lines.length && new Set(c.raceIds).size === 5 && !c.raceIds.includes('') ? '' : 'disabled'}>予定に追加</button>
+        <div class="sticky-cta-pair">
+          <button type="button" class="btn-secondary" data-action="draft-add" ${ready ? '' : 'disabled'}>予定へ</button>
+          <button type="button" class="btn-primary" data-action="draft-buy-now" ${ready && totalStake <= balance(state) ? '' : 'disabled'}>発券へ</button>
+        </div>
       </div>
     </div>
   `;
 }
 
 /* ==========================================================================
-   4. Cart & Checkout — Grouped by Race + Inline Stepper + Bulk Stake Sheet
+   4. Cart, Checkout & Ticket Issuing Animation
    ========================================================================== */
 
 function draftRaceText(d) {
@@ -852,7 +971,7 @@ function renderCart() {
           </div>
         `).join('')}
       </div>
-    ` : `<div class="group">${empty('購入予定はありません', 'レースから馬番と券種を選んで追加してください。', routeLink('races', 'レースを探す', 'btn-secondary btn-sm'))}</div>`}
+    ` : `<div class="group">${empty('購入予定はありません', 'レースからマークシートを塗って追加してください。', routeLink('races', 'レースを探す', 'btn-secondary btn-sm'))}</div>`}
 
     ${state.drafts.length ? `
       <div class="sticky-action">
@@ -862,7 +981,7 @@ function renderCart() {
             <span class="sm-sub">購入合計（${p.lines.length}点）</span>
             <span class="sm-val ${overBudget ? 'danger' : ''}">${pt(p.total)}</span>
           </div>
-          <button type="button" class="btn-primary sticky-cta" data-action="checkout" ${!p.lines.length || overBudget ? 'disabled' : ''}>購入確認へ</button>
+          <button type="button" class="btn-primary sticky-cta" data-action="checkout" ${!p.lines.length || overBudget ? 'disabled' : ''}>発券確認へ</button>
         </div>
       </div>
     ` : ''}
@@ -870,7 +989,7 @@ function renderCart() {
 }
 
 function renderCheckout() {
-  header('購入確認', 'cart');
+  header('発券確認', 'cart');
   const p = ui.checkout?.preview;
   if (!p) {
     main.innerHTML = `<div class="group">${empty('確認画面を開き直してください', '購入予定はそのまま保存されています。', routeLink('cart', '購入予定へ', 'btn-secondary btn-sm'))}</div>`;
@@ -888,7 +1007,7 @@ function renderCheckout() {
     </div>
 
     <div class="block">
-      <div class="section-header"><h2>全買い目<span class="count">${p.lines.length}点</span></h2></div>
+      <div class="section-header"><h2>発券する買い目<span class="count">${p.lines.length}点</span></h2></div>
       <div class="group">
         ${p.lines.map(d => `<div class="bet-item">
           <small style="display:block;margin-bottom:4px">${h(draftRaceText(d))}</small>
@@ -906,8 +1025,43 @@ function renderCheckout() {
 
     <div class="sticky-action">
       ${errorBox()}
-      <button type="button" class="hold" id="purchase-hold"><span>1秒長押しで購入を確定</span></button>
-      <button type="button" class="accessible-purchase" data-action="accessible-purchase">長押しせずに購入する</button>
+      <button type="button" class="hold" id="purchase-hold"><span>1秒長押しで馬券を発券</span></button>
+      <button type="button" class="accessible-purchase" data-action="accessible-purchase">長押しせずに発券する</button>
+    </div>
+  `;
+}
+
+function renderIssuing() {
+  const ctx = ui.issuing;
+  if (!ctx) { go('purchased'); return; }
+  const ticket = state.tickets.find(t => t.id === ctx.ticketIds[0]);
+  if (!ticket) { go('purchased'); return; }
+  header('発券完了', `scope/${encodeURIComponent(ctx.scope)}`);
+  main.innerHTML = `
+    <div class="machine">
+      <div class="machine-head">
+        <h3>AUTOMATIC TICKET MACHINE</h3>
+        <span class="machine-led">発券完了</span>
+      </div>
+      <div class="machine-display">
+        <span class="machine-display-sub">投票受付完了 · ${ctx.ticketIds.length}枚発券</span>
+        <span class="machine-display-val">${pt(ctx.total)}</span>
+      </div>
+      <div class="machine-slot-wrap">
+        <span class="machine-slot-label">▼ 馬券取り出し口 ▼</span>
+        <div class="machine-slot ready"></div>
+      </div>
+      <div class="machine-feeder" style="max-height:none">
+        <div class="machine-ticket-stage ejecting">
+          ${paperHTML(ticket)}
+        </div>
+      </div>
+      ${ctx.ticketIds.length > 1 ? `<div class="machine-state">他 ${ctx.ticketIds.length - 1}枚の馬券も発行されました</div>` : ''}
+    </div>
+
+    <div class="block stack">
+      ${routeLink(`scope/${encodeURIComponent(ctx.scope)}`, '券面・精算を開く', 'btn-primary full')}
+      ${routeLink('races', '続けてレースを選ぶ', 'btn-secondary full')}
     </div>
   `;
 }
@@ -925,10 +1079,14 @@ function purchasedScopes(includeSettled = false) {
 function renderPurchased() {
   header('購入済み');
   const keys = purchasedScopes(false);
+  const openStake = sum(keys.map(k => totalOf(scopeLines(state, k))));
   main.innerHTML = `
     ${warning()}
     ${keys.length ? `
-      <div class="section-header"><h2>未精算のレース<span class="count">${keys.length}件</span></h2></div>
+      <div class="summary-strip">
+        <span class="muted">未精算の合計（${keys.length}レース）</span>
+        <strong class="mono">${pt(openStake)}</strong>
+      </div>
       <div class="group">
         ${keys.map(key => {
           const tickets = scopeTickets(state, key);
@@ -936,19 +1094,18 @@ function renderPurchased() {
           const t0 = tickets[0];
           const kinds = [...new Set(tickets.map(t => TYPES[t.kind].name))].join('・');
           const rName = scopeRaceName(key);
-          return `<button type="button" class="scope-card-row" data-route="scope/${encodeURIComponent(key)}">
-            <span class="scope-main">
-              <span class="scope-top"><strong>${h(rName || scopeShortTitle(key))}</strong><span class="status-pill warning">未精算</span></span>
-              <span class="scope-sub">${h(t0.races[0].date)}${rName ? ` · ${h(scopeShortTitle(key))}` : ''} · ${h(kinds)}（${lines.length}点）</span>
-            </span>
-            <span class="scope-right">
-              <span class="scope-amount">${pt(totalOf(lines))}</span>
-              <span class="scope-delta muted">${tickets.length}枚 ›</span>
-            </span>
-          </button>`;
+          return `<div class="race-row-wrap">
+            <button type="button" class="scope-card-row" style="flex:1;padding-right:8px" data-route="scope/${encodeURIComponent(key)}">
+              <span class="scope-main">
+                <span class="scope-top"><strong>${h(rName || scopeShortTitle(key))}</strong><span class="status-pill warning">未精算</span></span>
+                <span class="scope-sub">${h(t0.races[0].date)}${rName ? ` · ${h(scopeShortTitle(key))}` : ''} · ${h(kinds)}（${lines.length}点 / ${pt(totalOf(lines))}）</span>
+              </span>
+            </button>
+            <button type="button" class="row-quick-btn" data-route="settle/${encodeURIComponent(key)}" aria-label="${h(rName || scopeShortTitle(key))}を精算する">精算</button>
+          </div>`;
         }).join('')}
       </div>
-    ` : `<div class="group">${empty('未精算の馬券はありません', '購入した馬券がここに並びます。精算済みは「履歴」から確認できます。', routeLink('races', 'レースを探す', 'btn-secondary btn-sm'))}</div>`}
+    ` : `<div class="group">${empty('未精算の馬券はありません', '発券した馬券がここに並びます。精算済みは「履歴」から確認できます。', routeLink('races', 'レースを探す', 'btn-secondary btn-sm'))}</div>`}
   `;
 }
 
@@ -962,12 +1119,13 @@ function renderScope(key) {
   const cost = totalOf(lines);
   const profit = result ? result.total - cost : null;
   const r0 = tickets[0].races[0];
+  const hasWin = Boolean(result && Object.values(result.inputs).some(i => i.judgment === 'win'));
 
   main.innerHTML = `
     <div class="detail-hero">
       <div class="detail-hero-top">
         ${tickets[0].kind !== 'win5' ? gradeBadge(r0.grade) : '<span class="status-pill">WIN5</span>'}
-        <span class="status-pill ${result ? (profit > 0 ? 'positive' : '') : 'warning'}">${result ? (Object.values(result.inputs).some(i => i.judgment === 'win') ? '的中・精算済み' : '精算済み') : '未精算'}</span>
+        <span class="status-pill ${result ? (hasWin ? 'positive' : '') : 'warning'}">${result ? (hasWin ? '的中・精算済み' : '精算済み') : '未精算'}</span>
       </div>
       <h2>${h(scopeRaceName(key) || scopeShortTitle(key))}</h2>
       <p class="detail-sub">${h(r0.date)}${tickets[0].kind !== 'win5' ? ` · ${h(titleOf(r0))}` : ''}</p>
@@ -981,8 +1139,9 @@ function renderScope(key) {
       </div>
     </div>
 
-    <div class="block">
+    <div class="block stack">
       ${routeLink(`settle/${encodeURIComponent(key)}`, result ? '精算結果を確認・修正' : 'レースを精算する', 'btn-primary full')}
+      ${hasWin ? `<button type="button" class="btn-secondary full" data-action="replay-machine" data-scope="${h(key)}">払戻機に馬券を入れてみる</button>` : ''}
     </div>
 
     <div class="block">
@@ -995,7 +1154,7 @@ function renderScope(key) {
             <span class="ticket-stub-badge">${h(TYPES[t.kind].name)}</span>
             <span class="scope-main">
               <span class="scope-top"><strong class="mono">${h(previewNums)}</strong></span>
-              <span class="scope-sub">${h(dateText(t.at))}購入 · ${t.lines.length}点 · ${pt(totalOf(t.lines))}</span>
+              <span class="scope-sub">${h(dateText(t.at))}発券 · ${t.lines.length}点 · ${pt(totalOf(t.lines))}</span>
             </span>
             <span class="scope-right">
               ${ticketPay != null ? `<span class="scope-delta ${ticketPay > 0 ? 'positive' : 'muted'}">${pt(ticketPay)}</span>` : ''}
@@ -1054,12 +1213,17 @@ function renderSettlement(key) {
   const pendingCount = lines.filter(l => d.inputs[l.id]?.judgment === 'pending').length;
   const revisions = state.revisions.filter(r => r.scope === key).slice().reverse();
   const unchanged = Boolean(result && JSON.stringify(result.inputs) === JSON.stringify(d.inputs));
+  const yenMode = ui.oddsMode === 'yen100';
 
   main.innerHTML = `
     <div class="settle-toolbar">
-      <span class="save-badge" id="save-state" role="status">${pendingCount ? `未判定 ${pendingCount}点` : '全点判定済み'} · 自動保存</span>
+      <div class="mode-toggle" role="group" aria-label="配当の入力形式">
+        <button type="button" data-action="odds-mode" data-value="odds" aria-pressed="${!yenMode}">倍率</button>
+        <button type="button" data-action="odds-mode" data-value="yen100" aria-pressed="${yenMode}">100円配当</button>
+      </div>
       <button type="button" class="btn-secondary btn-sm" data-action="mark-loss" data-scope="${h(key)}" ${pendingCount ? '' : 'disabled'}>残りを不的中</button>
     </div>
+    <p class="save-badge" id="save-state" role="status" style="margin:0 2px 10px">${pendingCount ? `未判定 ${pendingCount}点` : '全点判定済み'} · 自動保存</p>
 
     <div class="block">
       <div class="group">
@@ -1067,6 +1231,7 @@ function renderSettlement(key) {
           const input = d.inputs[l.id];
           let amount = null;
           try { amount = payout(l.stake, input); } catch {}
+          const displayVal = yenMode ? oddsToYen100(input.odds) : input.odds;
           return `<div class="settle-line">
             <div class="settle-line-head">
               <div class="bet-sel">
@@ -1078,7 +1243,7 @@ function renderSettlement(key) {
             <div class="outcome-select" role="group" aria-label="${h(selectionText(l))}の判定">
               ${Object.entries(JUDGMENTS).map(([value, label]) => `<button type="button" data-action="judgment" data-id="${l.id}" data-scope="${h(key)}" data-value="${value}" aria-pressed="${input.judgment === value}">${label}</button>`).join('')}
             </div>
-            ${input.judgment === 'win' ? `<div class="odds-inline"><label for="odds-${l.id}">倍率</label><div class="odds-input-wrap"><input id="odds-${l.id}" class="control" type="text" inputmode="decimal" autocomplete="off" placeholder="例：3.5" aria-label="${h(selectionText(l))}の倍率" data-odds-line="${l.id}" data-scope="${h(key)}" value="${h(input.odds)}"><span class="odds-unit">倍</span></div></div>` : ''}
+            ${input.judgment === 'win' ? `<div class="odds-inline"><label for="odds-${l.id}">${yenMode ? '100円配当' : '倍率'}</label><div class="odds-input-wrap"><input id="odds-${l.id}" class="control" type="text" inputmode="${yenMode ? 'numeric' : 'decimal'}" autocomplete="off" placeholder="${yenMode ? '例：420' : '例：4.2'}" aria-label="${h(selectionText(l))}の${yenMode ? '100円配当' : '倍率'}" data-odds-line="${l.id}" data-scope="${h(key)}" value="${h(displayVal)}"><span class="odds-unit">${yenMode ? '円' : '倍'}</span></div></div>` : ''}
             <div class="settle-payout-line">
               <span>払戻予定</span>
               <strong class="mono ${amount > 0 ? 'positive' : ''}" id="payout-${l.id}">${amount == null ? '未確定' : pt(amount)}</strong>
@@ -1136,7 +1301,7 @@ function updateSettlementDisplay(key, lineId) {
 }
 
 /* ==========================================================================
-   6. History Screen (Instant Search + Filter Bottom Sheet)
+   6. History Screen
    ========================================================================== */
 
 function activeHistoryFilterCount(f) {
@@ -1245,7 +1410,7 @@ function openHistoryFilterSheet() {
 }
 
 /* ==========================================================================
-   7. Analysis Screen — KPI Summary + Clean Graph + Comparative Bars
+   7. Analysis Screen
    ========================================================================== */
 
 function kpiSummaryHTML(m, unit = 'レース') {
@@ -1377,7 +1542,7 @@ function renderAnalysis() {
 }
 
 /* ==========================================================================
-   8. Points, Settings & Payout Machine
+   8. Points, Settings & Interactive Payout Machine (Zero Persistence Calls)
    ========================================================================== */
 
 function renderPoints() {
@@ -1463,33 +1628,125 @@ function renderMachine() {
   if (!animationContext) { go('purchased'); return; }
   const a = animationContext;
   const tickets = a.receipt.winningIds.map(id => state.tickets.find(t => t.id === id)).filter(Boolean);
-  const done = a.index >= tickets.length || matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const done = a.index >= tickets.length || reduced;
   const t = tickets[a.index];
   const result = state.settlements[a.scope];
-  header('払戻', `scope/${encodeURIComponent(a.scope)}`);
-  const amount = done ? a.receipt.total : sum(t.lines.map(l => result.byLine[l.id]));
+  const runningPaid = a.paidSoFar || 0;
+  const shownAmount = done ? a.receipt.total : runningPaid;
+  header('自動払戻機', `scope/${encodeURIComponent(a.scope)}`);
+
+  const statusText = done
+    ? 'お受け取りください'
+    : a.ingesting
+      ? '馬券を読み取っています…'
+      : '的中馬券を挿入口へ入れてください';
+
   main.innerHTML = `
     <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px">
       <span class="status-pill positive">精算済み</span>
-      <button type="button" class="btn-ghost btn-sm" data-action="machine-skip">スキップ</button>
+      <button type="button" class="btn-ghost btn-sm" data-action="machine-skip">${done ? '閉じる' : 'スキップ'}</button>
     </div>
+
     <div class="machine">
-      <h3>払戻ポイント</h3>
-      <div class="machine-display">${pt(amount)}</div>
-      <div class="machine-slot"></div>
-      <div class="machine-feeder">${!done ? `<div class="machine-ticket" id="machine-ticket">${paperHTML(t)}</div>` : ''}</div>
-      <div class="machine-state">${done ? '払戻完了' : `紙馬券 ${a.index + 1} / ${tickets.length}枚`}</div>
+      <div class="machine-head">
+        <h3>AUTOMATIC PAYOUT MACHINE</h3>
+        <span class="machine-led" id="machine-led">${done ? '払戻完了' : a.ingesting ? '読取中' : '投入待機'}</span>
+      </div>
+      <div class="machine-display">
+        <span class="machine-display-sub" id="machine-lcd-sub">${statusText}</span>
+        <span class="machine-display-val" id="machine-lcd-val">${pt(shownAmount)}</span>
+      </div>
+      <div class="machine-slot-wrap">
+        <span class="machine-slot-label">▲ 馬券挿入口 ▲</span>
+        <div class="machine-slot ${!done && !a.ingesting ? 'ready' : ''}"></div>
+      </div>
+
+      ${!done ? `
+        <div class="machine-feeder">
+          <div class="machine-ticket-stage ${a.ingesting ? 'ingesting' : 'awaiting'}" id="machine-ticket" data-action="machine-insert" role="button" tabindex="0" aria-label="紙馬券を挿入口へ入れる">
+            ${paperHTML(t)}
+          </div>
+        </div>
+        ${!a.ingesting ? `
+          <div class="machine-hint">馬券をタップ、または上にスワイプして投入</div>
+          <div style="margin-top:10px"><button type="button" class="btn-primary full" data-action="machine-insert">馬券を機械に入れる（${a.index + 1} / ${tickets.length}枚目）</button></div>
+        ` : `<div class="machine-state">紙馬券 ${a.index + 1} / ${tickets.length}枚 読取中…</div>`}
+      ` : `
+        <div class="machine-complete-tray">
+          <strong>${pt(a.receipt.total)} 払戻完了</strong>
+          <span>損益 ${signedPt(a.receipt.total - totalOf(scopeLines(state, a.scope)))}</span>
+        </div>
+      `}
     </div>
-    ${done ? `<div class="block"><div class="group">${kvRow('払戻合計', `<strong>${pt(a.receipt.total)}</strong>`, 'positive')}${kvRow('損益', `<strong>${signedPt(a.receipt.total - totalOf(scopeLines(state, a.scope)))}</strong>`)}</div><div style="margin-top:12px"><button type="button" class="btn-primary full" data-action="machine-skip">閉じる</button></div></div>` : ''}
+
+    ${done ? `<div class="block"><button type="button" class="btn-primary full" data-action="machine-skip">レース詳細へ戻る</button></div>` : ''}
   `;
-  if (!done) {
-    animationTimer = setTimeout(() => {
-      $('#machine-ticket')?.classList.add('ingesting');
-      animationTimer = setTimeout(() => {
-        if (currentRoute().page === 'machine' && animationContext === a) { a.index++; render(); }
-      }, 3350);
-    }, 650);
-  }
+}
+
+function triggerMachineInsert() {
+  const a = animationContext;
+  if (!a || a.ingesting) return;
+  const tickets = a.receipt.winningIds.map(id => state.tickets.find(t => t.id === id)).filter(Boolean);
+  const t = tickets[a.index];
+  if (!t) return;
+  const result = state.settlements[a.scope];
+  const ticketPay = sum(t.lines.map(l => result.byLine[l.id]));
+  const startVal = a.paidSoFar || 0;
+  const endVal = startVal + ticketPay;
+
+  a.ingesting = true;
+  const el = $('#machine-ticket');
+  if (el) { el.classList.remove('awaiting'); el.classList.add('ingesting'); }
+  const led = $('#machine-led');
+  if (led) led.textContent = '読取中';
+  const sub = $('#machine-lcd-sub');
+  if (sub) sub.textContent = '馬券を読み取っています…';
+  const hint = $('.machine-hint');
+  if (hint) hint.textContent = '紙馬券を読み取り中です…';
+  document.querySelectorAll('[data-action="machine-insert"]').forEach(b => { if (b.tagName === 'BUTTON') b.disabled = true; });
+
+  animationTimer = setTimeout(() => {
+    const valEl = $('#machine-lcd-val');
+    const lcdSub = $('#machine-lcd-sub');
+    if (lcdSub) lcdSub.textContent = `的中！ +${pt(ticketPay)}`;
+    const t0 = performance.now();
+    const dur = 680;
+    const step = now => {
+      const p = Math.min(1, (now - t0) / dur);
+      const eased = 1 - Math.pow(1 - p, 3);
+      if (valEl) valEl.textContent = pt(Math.round(startVal + ticketPay * eased));
+      if (p < 1) animationFrame = requestAnimationFrame(step);
+      else {
+        a.paidSoFar = endVal;
+        animationTimer = setTimeout(() => {
+          if (currentRoute().page === 'machine' && animationContext === a) {
+            a.index++;
+            a.ingesting = false;
+            render();
+          }
+        }, 550);
+      }
+    };
+    animationFrame = requestAnimationFrame(step);
+  }, 900);
+}
+
+function bindMachineGesture() {
+  const el = $('#machine-ticket');
+  if (!el) return;
+  let startY = null;
+  el.addEventListener('pointerdown', e => {
+    if (animationContext?.ingesting) return;
+    startY = e.clientY;
+  });
+  el.addEventListener('pointermove', e => {
+    if (startY == null || animationContext?.ingesting) return;
+    const dy = e.clientY - startY;
+    if (dy < -36) { startY = null; triggerMachineInsert(); }
+  });
+  el.addEventListener('pointerup', () => { startY = null; });
+  el.addEventListener('pointercancel', () => { startY = null; });
 }
 
 /* ==========================================================================
@@ -1567,10 +1824,12 @@ async function buy() {
     await saving;
     if (ui.saveFailure) throw new Error('未保存の入力があります。確認してから再実行してください。');
     const order = await run('purchase', { preview: ui.checkout.preview, token: ui.checkout.token }, false);
-    const t = state.tickets.find(t => t.orderId === order.id);
+    const issued = state.tickets.filter(t => t.orderId === order.id);
+    const first = issued[0];
+    const total = sum(order.lines.map(l => l.stake));
     ui.checkout = null;
-    go(`scope/${encodeURIComponent(t.scope)}`);
-    toast('購入しました');
+    ui.issuing = { scope: first.scope, ticketIds: issued.map(t => t.id), total };
+    go('issuing');
   } catch (error) {
     errorMessage(error);
     if (button) button.disabled = false;
@@ -1731,7 +1990,7 @@ document.addEventListener('click', async event => {
       return;
     }
 
-    /* Compose Controls (Incremental Update for Numbers!) */
+    /* Marksheet Compose Controls */
     if (action === 'bet-kind') {
       ui.compose.kind = target.dataset.value;
       ui.compose.method = allowedMethods(ui.compose.kind)[0];
@@ -1747,12 +2006,39 @@ document.addEventListener('click', async event => {
       render();
       return;
     }
+    if (action === 'compose-stake') {
+      ui.compose.stake = Number(target.dataset.val);
+      const wrap = $('#ms-stake-grid');
+      if (wrap) wrap.outerHTML = stakeMarksHTML(ui.compose.stake);
+      syncComposeUI();
+      return;
+    }
+    if (action === 'compose-stake-custom') {
+      openStakeSheet('1点あたりの金額', ui.compose.stake, async stake => {
+        if (!Number.isSafeInteger(stake) || stake < 100 || stake % 100) throw new Error('100 pt以上、100 pt刻みで入力してください。');
+        ui.compose.stake = stake;
+        const wrap = $('#ms-stake-grid');
+        if (wrap) wrap.outerHTML = stakeMarksHTML(ui.compose.stake);
+        syncComposeUI();
+      });
+      return;
+    }
     if (action === 'number') {
       const c = ui.compose;
       const n = Number(target.dataset.number);
       const selected = c.groups[c.active];
-      if (selected.includes(n)) c.groups[c.active] = selected.filter(v => v !== n);
-      else c.groups[c.active] = (c.method === 'normal' && TYPES[c.kind].size > 1 ? [n] : [...selected, n]).sort((a, b) => a - b);
+      const wasSelected = selected.includes(n);
+      if (wasSelected) {
+        c.groups[c.active] = selected.filter(v => v !== n);
+      } else {
+        const singleSlot = c.method === 'normal' && TYPES[c.kind].size > 1;
+        c.groups[c.active] = (singleSlot ? [n] : [...selected, n]).sort((a, b) => a - b);
+        // Auto-advance to next empty slot in Normal multi-leg bets for fast pegcil marking!
+        const gCount = groupCount(c);
+        if (singleSlot && c.active + 1 < gCount && c.groups[c.active + 1].length === 0) {
+          c.active++;
+        }
+      }
       syncComposeUI();
       return;
     }
@@ -1761,15 +2047,25 @@ document.addEventListener('click', async event => {
       syncComposeUI();
       return;
     }
-    if (action === 'group') { ui.compose.active = Number(target.dataset.index); render(); return; }
-    if (action === 'draft-add') {
+    if (action === 'group') { ui.compose.active = Number(target.dataset.index); syncComposeUI(); return; }
+    if (action === 'draft-add' || action === 'draft-buy-now') {
       const c = ui.compose;
       const r = state.races.find(r => r.id === c.raceIds[0]);
       const max = c.kind === 'win5' ? 30 : c.kind === 'bracket' ? 8 : r?.category === 'overseas' ? 30 : 18;
       const result = generate(c.kind, c.method, c.groups.slice(0, groupCount(c)), max);
-      const count = await run('draftAdd', { lines: result.map(numbers => ({ id: uid(), raceIds: c.raceIds.slice(), kind: c.kind, numbers, stake: 100 })) }, false);
-      go('cart');
-      toast(`${count}点を購入予定に追加`);
+      const count = await run('draftAdd', {
+        lines: result.map(numbers => ({ id: uid(), raceIds: c.raceIds.slice(), kind: c.kind, numbers, stake: c.stake }))
+      }, false);
+      if (action === 'draft-buy-now') {
+        await run('refresh', {}, false);
+        const p = preview(state, Date.now());
+        if (!p.lines.length || p.total > p.balanceBefore) { go('cart'); return; }
+        ui.checkout = { token: uid(), preview: p };
+        go('checkout');
+      } else {
+        go('cart');
+        toast(`${count}点を購入予定に追加`);
+      }
       return;
     }
 
@@ -1814,7 +2110,7 @@ document.addEventListener('click', async event => {
       return;
     }
     if (action === 'accessible-purchase') {
-      if (await ask('購入を確定しますか？', `${pt(ui.checkout.preview.total)}で購入します。`, '購入を確定')) await buy();
+      if (await ask('馬券を発券しますか？', `${pt(ui.checkout.preview.total)}で購入・発券します。`, '発券を確定')) await buy();
       return;
     }
     if (action === 'race-delete') {
@@ -1827,6 +2123,11 @@ document.addEventListener('click', async event => {
     }
 
     /* Settlement Controls */
+    if (action === 'odds-mode') {
+      ui.oddsMode = target.dataset.value;
+      render();
+      return;
+    }
     if (action === 'judgment') {
       await saving;
       if (ui.saveFailure) throw new Error('未保存の倍率があります。入力をやり直してください。');
@@ -1857,7 +2158,7 @@ document.addEventListener('click', async event => {
       if (!await ask(existing ? '差額を記録して修正しますか？' : '精算を確定しますか？', msg, '確定する')) return;
       const receipt = await run('settle', { scope: key, baseVersion: d.baseVersion, token: ui.settlementToken }, false);
       if (receipt.first && receipt.winningIds.length) {
-        animationContext = { receipt, scope: key, index: 0 };
+        animationContext = { receipt, scope: key, index: 0, paidSoFar: 0, ingesting: false };
         go('machine');
       } else {
         render();
@@ -1865,6 +2166,16 @@ document.addEventListener('click', async event => {
       }
       return;
     }
+    if (action === 'replay-machine') {
+      const result = state.settlements[key];
+      if (!result) return;
+      const winningIds = scopeTickets(state, key).filter(t => t.lines.some(l => result.inputs[l.id]?.judgment === 'win')).map(t => t.id);
+      if (!winningIds.length) return;
+      animationContext = { receipt: { total: result.total, winningIds }, scope: key, index: 0, paidSoFar: 0, ingesting: false };
+      go('machine');
+      return;
+    }
+    if (action === 'machine-insert') { triggerMachineInsert(); return; }
     if (action === 'share-ticket') {
       target.disabled = true;
       try {
@@ -1916,6 +2227,7 @@ document.addEventListener('click', async event => {
       await run('reset', {}, false);
       ui.compose = null;
       ui.checkout = null;
+      ui.issuing = null;
       animationContext = null;
       go('races');
       toast('10,000 ptで新しく開始しました');
@@ -1983,7 +2295,8 @@ document.addEventListener('input', event => {
   const key = target.dataset.scope;
   const lineId = target.dataset.oddsLine;
   const d = settlementDraft(state, key, Date.now());
-  const input = { ...d.inputs[lineId], odds: target.value };
+  const normalizedOdds = ui.oddsMode === 'yen100' ? yen100ToOdds(target.value) : target.value;
+  const input = { ...d.inputs[lineId], odds: normalizedOdds };
   const indicator = $('#save-state');
   if (indicator) indicator.textContent = '保存中…';
   saving = saving.then(async () => {
