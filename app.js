@@ -11,6 +11,11 @@ import {
   gameCalendar, gamePeriod, currentGamePeriod, filterPrograms,
   raceFromProgram, calendarMigration, gradeClass
 } from './game-calendar.js';
+import {
+  parseHorseListText, judgeLineByFinish, getRaceAssist,
+  saveRaceHorses, saveRaceFinish, clearAllRaceAssist,
+  horseLabel, lineHorsesText, resultSearchURL
+} from './race-assist.js';
 
 const $ = selector => document.querySelector(selector);
 const main = $('#main');
@@ -106,7 +111,8 @@ let state, store;
 let ui = {
   compose: null,
   raceSearch: '',
-  oddsMode: 'odds',
+  oddsMode: 'yen100',
+  horseSheetTab: 'edit',
   history: { search: '', status: '', outcome: '', kind: '', venue: '', from: '', to: '' },
   analysis: { period: 'all', anchor: jpDay(Date.now()), dimension: 'category', balance: false, bars: false },
   checkout: null,
@@ -714,12 +720,14 @@ function comboResult(c, max = 18) {
   catch (error) { return { lines: [], error: error.message }; }
 }
 
-function numberGridHTML(c, max) {
+function numberGridHTML(c, max, horses = {}) {
   const isBracket = c.kind === 'bracket';
   const activeNums = c.groups[c.active];
-  return `<div class="number-grid ${isBracket ? 'is-bracket' : ''}" id="number-grid">${Array.from({ length: max }, (_, i) => i + 1).map(n =>
-    `<button type="button" class="num-cell ${isBracket ? `waku waku-${n}` : ''}" aria-label="${n}${isBracket ? '枠' : '番'}" aria-pressed="${activeNums.includes(n)}" data-action="number" data-number="${n}"><span class="ms-num-oval"><span>${String(n).padStart(2, '0')}</span></span></button>`
-  ).join('')}</div>`;
+  const hasAnyName = !isBracket && Object.keys(horses).length > 0;
+  return `<div class="number-grid ${isBracket ? 'is-bracket' : ''}" id="number-grid">${Array.from({ length: max }, (_, i) => i + 1).map(n => {
+    const hName = !isBracket ? horses[n] : '';
+    return `<button type="button" class="num-cell ${isBracket ? `waku waku-${n}` : ''} ${hasAnyName ? 'has-name' : ''}" aria-label="${n}${isBracket ? '枠' : '番'}${hName ? ' ' + h(hName) : ''}" aria-pressed="${activeNums.includes(n)}" data-action="number" data-number="${n}"><span class="ms-num-oval"><span>${String(n).padStart(2, '0')}</span></span>${hasAnyName ? `<span class="ms-num-name">${h(hName || '')}</span>` : ''}</button>`;
+  }).join('')}</div>`;
 }
 
 function stakeMarksHTML(stake) {
@@ -730,9 +738,25 @@ function stakeMarksHTML(stake) {
   </div>`;
 }
 
-function comboPreviewHTML(c, lines) {
+function pickedHorseChipsHTML(c, horses) {
+  if (c.kind === 'bracket' || c.kind === 'win5') return '';
+  const nums = [...new Set(c.groups.slice(0, groupCount(c)).flat())].sort((a, b) => a - b);
+  if (!nums.length) return '';
+  const labeled = nums.filter(n => horses[n]);
+  if (!labeled.length) return '';
+  return `<div class="horse-chip-bar">${labeled.map(n => `<span class="horse-tag"><span class="ht-num">${String(n).padStart(2, '0')}</span><span>${h(horses[n])}</span></span>`).join('')}</div>`;
+}
+
+function comboPreviewHTML(c, lines, horses = {}) {
   if (!lines.length) return '';
-  const sample = lines.slice(0, 18).map(nums => selectionText({ kind: c.kind, numbers: nums }));
+  const sample = lines.slice(0, 18).map(nums => {
+    const code = selectionText({ kind: c.kind, numbers: nums });
+    if (c.kind !== 'bracket' && c.kind !== 'win5' && nums.some(n => horses[n])) {
+      const names = nums.map(n => horses[n] || String(n).padStart(2, '0')).join(TYPES[c.kind].ordered ? '→' : '−');
+      return `${code} (${names})`;
+    }
+    return code;
+  });
   return `<details class="ms-combo-preview"><summary><span>マーク済み買い目を確認（${lines.length}点）</span><span class="chevron" aria-hidden="true">›</span></summary><div class="ms-combo-chips">${sample.map(t => `<span class="ms-combo-chip">${h(t)}</span>`).join('')}${lines.length > 18 ? `<span class="ms-combo-chip">他 ${lines.length - 18}点</span>` : ''}</div></details>`;
 }
 
@@ -744,6 +768,7 @@ function syncComposeUI() {
   const result = comboResult(c, max);
   const activeNums = c.groups[c.active];
   const gCount = groupCount(c);
+  const horses = c.kind === 'win5' ? {} : getRaceAssist(c.raceIds[0]).horses;
 
   document.querySelectorAll('#number-grid .num-cell').forEach(btn => {
     const n = Number(btn.dataset.number);
@@ -765,8 +790,10 @@ function syncComposeUI() {
       ? `${r ? titleOf(r) : '対象レース'} の馬番をマーク`
       : `② ${c.kind === 'bracket' ? '枠番' : '馬番'}${gCount > 1 ? `（${groupName(c, c.active)}をマーク）` : 'をマーク'}`;
   }
+  const chipWrap = document.getElementById('ms-horse-chips');
+  if (chipWrap) chipWrap.innerHTML = pickedHorseChipsHTML(c, horses);
   const previewWrap = document.getElementById('ms-preview-wrap');
-  if (previewWrap) previewWrap.innerHTML = comboPreviewHTML(c, result.lines);
+  if (previewWrap) previewWrap.innerHTML = comboPreviewHTML(c, result.lines, horses);
 
   const totalStake = result.lines.length * c.stake;
   const countEl = $('#combo-count');
@@ -793,6 +820,8 @@ function renderCompose(id) {
   const methods = allowedMethods(c.kind);
   const gCount = groupCount(c);
   const totalStake = result.lines.length * c.stake;
+  const horses = getRaceAssist(id).horses;
+  const horseCount = Object.keys(horses).length;
 
   main.innerHTML = `
     ${warning()}
@@ -802,7 +831,9 @@ function renderCompose(id) {
           <small>MARK CARD · ${h(METHODS[c.method])}</small>
           <strong>${h(titleOf(r))}${r.name ? ` · ${h(r.name)}` : ''}</strong>
         </div>
-        <span class="ms-pegcil-badge">${icon('pencil', 'sm')}<span>ペグシル</span></span>
+        <div class="ms-head-actions">
+          <button type="button" class="ms-head-btn" data-action="open-horse-sheet" data-race-id="${h(id)}">${icon('list', 'sm')}<span>${horseCount ? `馬名(${horseCount})` : '出走馬メモ'}</span></button>
+        </div>
       </div>
 
       <div class="ms-body">
@@ -823,7 +854,8 @@ function renderCompose(id) {
             <button type="button" class="ms-sec-clear" data-action="compose-clear">消しゴム</button>
           </div>
           ${gCount > 1 ? `<div class="group-tabs" style="margin-top:0;margin-bottom:10px" role="group" aria-label="マーク欄の切替">${Array.from({ length: gCount }, (_, i) => `<button type="button" class="group-tab" aria-pressed="${c.active === i}" data-action="group" data-index="${i}"><span class="gt-label">${groupName(c, i)}</span><span class="gt-vals" id="gt-val-${i}">${c.groups[i].length ? c.groups[i].join('・') : '未マーク'}</span></button>`).join('')}</div>` : ''}
-          ${numberGridHTML(c, max)}
+          ${numberGridHTML(c, max, horses)}
+          <div id="ms-horse-chips">${pickedHorseChipsHTML(c, horses)}</div>
         </div>
 
         <div class="ms-section">
@@ -831,7 +863,7 @@ function renderCompose(id) {
             <span class="ms-sec-label">③ 1点あたり金額（pt）</span>
           </div>
           ${stakeMarksHTML(c.stake)}
-          <div id="ms-preview-wrap">${comboPreviewHTML(c, result.lines)}</div>
+          <div id="ms-preview-wrap">${comboPreviewHTML(c, result.lines, horses)}</div>
         </div>
       </div>
     </div>
@@ -949,11 +981,15 @@ function renderCart() {
             <div class="group">
               ${g.items.map(d => {
                 const excluded = d.raceIds.some(id => isSettled(state, id));
+                const horseTxt = lineHorsesText(d, state.races);
                 return `<div class="bet-item">
                   <div class="bet-item-top">
-                    <div class="bet-sel">
-                      <span class="bet-kind-tag">${h(TYPES[d.kind].name)}</span>
-                      <span class="bet-numbers">${h(selectionText(d))}</span>
+                    <div style="min-width:0">
+                      <div class="bet-sel">
+                        <span class="bet-kind-tag">${h(TYPES[d.kind].name)}</span>
+                        <span class="bet-numbers">${h(selectionText(d))}</span>
+                      </div>
+                      ${horseTxt ? `<span class="bet-horse-sub">${h(horseTxt)}</span>` : ''}
                     </div>
                     ${excluded ? '<span class="status-pill danger">精算済</span>' : ''}
                   </div>
@@ -1009,17 +1045,23 @@ function renderCheckout() {
     <div class="block">
       <div class="section-header"><h2>発券する買い目<span class="count">${p.lines.length}点</span></h2></div>
       <div class="group">
-        ${p.lines.map(d => `<div class="bet-item">
+        ${p.lines.map(d => {
+          const horseTxt = lineHorsesText(d, state.races);
+          return `<div class="bet-item">
           <small style="display:block;margin-bottom:4px">${h(draftRaceText(d))}</small>
           <div class="bet-item-top" style="margin-bottom:0">
-            <div class="bet-sel">
-              <span class="bet-kind-tag">${h(TYPES[d.kind].name)}</span>
-              <span class="bet-numbers">${h(selectionText(d))}</span>
+            <div style="min-width:0">
+              <div class="bet-sel">
+                <span class="bet-kind-tag">${h(TYPES[d.kind].name)}</span>
+                <span class="bet-numbers">${h(selectionText(d))}</span>
+              </div>
+              ${horseTxt ? `<span class="bet-horse-sub">${h(horseTxt)}</span>` : ''}
             </div>
-            <strong class="mono">${pt(d.stake)}</strong>
+            <strong class="mono nowrap" style="flex-shrink:0">${pt(d.stake)}</strong>
           </div>
           ${d.kind === 'win5' ? `<div class="win5-legs">${d.raceIds.map((id, i) => { const r = state.races.find(r => r.id === id); return `${i + 1}：${h(r.date)} ${h(titleOf(r))}`; }).join('<br>')}</div>` : ''}
-        </div>`).join('')}
+        </div>`;
+        }).join('')}
       </div>
     </div>
 
@@ -1119,16 +1161,24 @@ function renderScope(key) {
   const cost = totalOf(lines);
   const profit = result ? result.total - cost : null;
   const r0 = tickets[0].races[0];
+  const isWin5 = tickets[0].kind === 'win5';
   const hasWin = Boolean(result && Object.values(result.inputs).some(i => i.judgment === 'win'));
+  const assist = isWin5 ? { horses: {}, finish: null } : getRaceAssist(r0.id);
+  const horseCount = Object.keys(assist.horses).length;
+  const finishBadges = [];
+  if (assist.finish?.first) finishBadges.push(`<span class="finish-rank-pill rank-1">1着 ${h(horseLabel(assist.horses, assist.finish.first))}</span>`);
+  if (assist.finish?.second) finishBadges.push(`<span class="finish-rank-pill">2着 ${h(horseLabel(assist.horses, assist.finish.second))}</span>`);
+  if (assist.finish?.third) finishBadges.push(`<span class="finish-rank-pill">3着 ${h(horseLabel(assist.horses, assist.finish.third))}</span>`);
 
   main.innerHTML = `
     <div class="detail-hero">
       <div class="detail-hero-top">
-        ${tickets[0].kind !== 'win5' ? gradeBadge(r0.grade) : '<span class="status-pill">WIN5</span>'}
+        ${!isWin5 ? gradeBadge(r0.grade) : '<span class="status-pill">WIN5</span>'}
         <span class="status-pill ${result ? (hasWin ? 'positive' : '') : 'warning'}">${result ? (hasWin ? '的中・精算済み' : '精算済み') : '未精算'}</span>
       </div>
       <h2>${h(scopeRaceName(key) || scopeShortTitle(key))}</h2>
-      <p class="detail-sub">${h(r0.date)}${tickets[0].kind !== 'win5' ? ` · ${h(titleOf(r0))}` : ''}</p>
+      <p class="detail-sub">${h(r0.date)}${!isWin5 ? ` · ${h(titleOf(r0))}` : ''}</p>
+      ${finishBadges.length ? `<div class="finish-badge-strip">${finishBadges.join('')}</div>` : ''}
     </div>
 
     <div class="block">
@@ -1142,6 +1192,7 @@ function renderScope(key) {
     <div class="block stack">
       ${routeLink(`settle/${encodeURIComponent(key)}`, result ? '精算結果を確認・修正' : 'レースを精算する', 'btn-primary full')}
       ${hasWin ? `<button type="button" class="btn-secondary full" data-action="replay-machine" data-scope="${h(key)}">払戻機に馬券を入れてみる</button>` : ''}
+      ${!isWin5 ? `<button type="button" class="btn-secondary full" data-action="open-horse-sheet" data-race-id="${h(r0.id)}">${horseCount ? `出走馬メモを編集（${horseCount}頭登録済み）` : '出走馬メモを登録（馬番→馬名）'}</button>` : ''}
     </div>
 
     <div class="block">
@@ -1173,6 +1224,11 @@ function renderTicket(id) {
   header('紙馬券', `scope/${encodeURIComponent(t.scope)}`);
   const result = state.settlements[t.scope];
   const ticketPay = result ? sum(t.lines.map(l => result.byLine[l.id])) : null;
+  const r0 = t.races[0];
+  const horses = t.kind === 'win5' ? {} : getRaceAssist(r0.id).horses;
+  const usedNums = t.kind === 'win5' || t.kind === 'bracket' ? [] : [...new Set(t.lines.flatMap(l => l.numbers))].sort((a, b) => a - b);
+  const matchedHorses = usedNums.filter(n => horses[n]);
+
   main.innerHTML = `
     <div class="ticket-detail">
       ${Array.from({ length: pageCount(t) }, (_, page) => `
@@ -1181,6 +1237,7 @@ function renderTicket(id) {
           <button type="button" class="btn-secondary full" data-action="share-ticket" data-id="${t.id}" data-page="${page}">${pageCount(t) > 1 ? `${page + 1}ページ目の` : '券面の'}画像を保存・共有</button>
         </div>
       `).join('')}
+      ${matchedHorses.length ? `<div class="block"><div class="section-header"><h2>この馬券の馬名メモ</h2></div><div class="group group-pad"><div class="horse-chip-bar" style="margin-top:0">${matchedHorses.map(n => `<span class="horse-tag"><span class="ht-num">${String(n).padStart(2, '0')}</span><span>${h(horses[n])}</span></span>`).join('')}</div></div></div>` : ''}
       <div class="block">
         <div class="group">
           ${kvRow('精算状況', result ? '精算済み' : '未精算')}
@@ -1199,6 +1256,33 @@ function settlementTotal(key) {
   } catch { return null; }
 }
 
+function settleLineCardHTML(l, input, key, yenMode) {
+  let amount = null;
+  try { amount = payout(l.stake, input); } catch {}
+  const displayVal = yenMode ? oddsToYen100(input.odds) : input.odds;
+  const horseTxt = lineHorsesText(l, state.races);
+  return `<div class="settle-line ${input.judgment === 'win' ? 'is-win' : ''}">
+    <div class="settle-line-head">
+      <div style="min-width:0">
+        <div class="bet-sel">
+          <span class="bet-kind-tag">${h(TYPES[l.kind].name)}</span>
+          <span class="bet-numbers">${h(selectionText(l))}</span>
+        </div>
+        ${horseTxt ? `<span class="bet-horse-sub">${h(horseTxt)}</span>` : ''}
+      </div>
+      <span class="mono muted" style="font-size:13px;flex-shrink:0">${pt(l.stake)}</span>
+    </div>
+    <div class="outcome-select" role="group" aria-label="${h(selectionText(l))}の判定">
+      ${Object.entries(JUDGMENTS).map(([value, label]) => `<button type="button" data-action="judgment" data-id="${l.id}" data-scope="${h(key)}" data-value="${value}" aria-pressed="${input.judgment === value}">${label}</button>`).join('')}
+    </div>
+    ${input.judgment === 'win' ? `<div class="odds-inline"><label for="odds-${l.id}">${yenMode ? '確定配当' : '確定倍率'}</label><div class="odds-input-wrap"><input id="odds-${l.id}" class="control" type="text" inputmode="${yenMode ? 'numeric' : 'decimal'}" autocomplete="off" placeholder="${yenMode ? '100円配当 例：420' : '例：4.2'}" aria-label="${h(selectionText(l))}の${yenMode ? '100円確定配当' : '確定倍率'}" data-odds-line="${l.id}" data-scope="${h(key)}" value="${h(displayVal)}"><span class="odds-unit">${yenMode ? '円' : '倍'}</span></div></div>` : ''}
+    <div class="settle-payout-line">
+      <span>払戻予定</span>
+      <strong class="mono ${amount > 0 ? 'positive' : ''}" id="payout-${l.id}">${amount == null ? '未確定' : pt(amount)}</strong>
+    </div>
+  </div>`;
+}
+
 function renderSettlement(key) {
   const d = settlementDraft(state, key, Date.now());
   const result = state.settlements[key];
@@ -1210,51 +1294,75 @@ function renderSettlement(key) {
   ui.settlementToken = uid();
   ui.saveFailure = false;
 
+  const isWin5 = lines[0].kind === 'win5';
+  const race = !isWin5 ? state.races.find(r => r.id === lines[0].raceIds[0]) : null;
+  const maxNum = race?.category === 'overseas' ? 30 : 18;
+  const assist = race ? getRaceAssist(race.id) : { horses: {}, finish: null };
+  const horses = assist.horses;
+  const horseCount = Object.keys(horses).length;
+  const fin = assist.finish || { first: '', second: '', third: '', cancelled: [] };
+
   const pendingCount = lines.filter(l => d.inputs[l.id]?.judgment === 'pending').length;
   const revisions = state.revisions.filter(r => r.scope === key).slice().reverse();
   const unchanged = Boolean(result && JSON.stringify(result.inputs) === JSON.stringify(d.inputs));
   const yenMode = ui.oddsMode === 'yen100';
 
+  // Group lines: put Win / Pending / Refund at top so user only fills winning payouts!
+  const focusLines = lines.filter(l => d.inputs[l.id]?.judgment !== 'loss');
+  const lossLines = lines.filter(l => d.inputs[l.id]?.judgment === 'loss');
+  const collapseLosses = lossLines.length >= 2 && (focusLines.length > 0 || pendingCount === 0);
+
+  const horseSelectOpts = selected => `<option value="">未選択</option>${Array.from({ length: maxNum }, (_, i) => i + 1).map(n => `<option value="${n}" ${Number(selected) === n ? 'selected' : ''}>${h(horseLabel(horses, n))}</option>`).join('')}`;
+  const hasBracket = lines.some(l => l.kind === 'bracket');
+
   main.innerHTML = `
+    ${race ? `
+      <div class="finish-panel">
+        <div class="finish-panel-head">
+          <h2>確定着順から自動判定</h2>
+          <div style="display:flex;gap:6px;align-items:center">
+            <button type="button" class="assist-btn" data-action="open-horse-sheet" data-race-id="${h(race.id)}">${horseCount ? `馬名(${horseCount})` : '馬名メモ'}</button>
+            <a class="finish-search-link" href="${h(resultSearchURL(race))}" target="_blank" rel="noopener noreferrer">配当検索 ↗</a>
+          </div>
+        </div>
+        <div class="finish-grid">
+          <div class="finish-slot"><label for="fin-1">1着</label><select id="fin-1">${horseSelectOpts(fin.first)}</select></div>
+          <div class="finish-slot"><label for="fin-2">2着</label><select id="fin-2">${horseSelectOpts(fin.second)}</select></div>
+          <div class="finish-slot"><label for="fin-3">3着</label><select id="fin-3">${horseSelectOpts(fin.third)}</select></div>
+        </div>
+        <button type="button" class="btn-secondary full" data-action="apply-finish" data-scope="${h(key)}" data-race-id="${h(race.id)}">この着順で全${lines.length}点を自動判定する</button>
+        ${hasBracket ? '<small style="display:block;margin-top:6px">※ 枠連は出走頭数により枠番が異なるため手動で確認してください</small>' : ''}
+      </div>
+    ` : ''}
+
     <div class="settle-toolbar">
       <div class="mode-toggle" role="group" aria-label="配当の入力形式">
-        <button type="button" data-action="odds-mode" data-value="odds" aria-pressed="${!yenMode}">倍率</button>
         <button type="button" data-action="odds-mode" data-value="yen100" aria-pressed="${yenMode}">100円配当</button>
+        <button type="button" data-action="odds-mode" data-value="odds" aria-pressed="${!yenMode}">倍率</button>
       </div>
       <button type="button" class="btn-secondary btn-sm" data-action="mark-loss" data-scope="${h(key)}" ${pendingCount ? '' : 'disabled'}>残りを不的中</button>
     </div>
     <p class="save-badge" id="save-state" role="status" style="margin:0 2px 10px">${pendingCount ? `未判定 ${pendingCount}点` : '全点判定済み'} · 自動保存</p>
 
-    <div class="block">
-      <div class="group">
-        ${lines.map(l => {
-          const input = d.inputs[l.id];
-          let amount = null;
-          try { amount = payout(l.stake, input); } catch {}
-          const displayVal = yenMode ? oddsToYen100(input.odds) : input.odds;
-          return `<div class="settle-line">
-            <div class="settle-line-head">
-              <div class="bet-sel">
-                <span class="bet-kind-tag">${h(TYPES[l.kind].name)}</span>
-                <span class="bet-numbers">${h(selectionText(l))}</span>
-              </div>
-              <span class="mono muted" style="font-size:13px">${pt(l.stake)}</span>
-            </div>
-            <div class="outcome-select" role="group" aria-label="${h(selectionText(l))}の判定">
-              ${Object.entries(JUDGMENTS).map(([value, label]) => `<button type="button" data-action="judgment" data-id="${l.id}" data-scope="${h(key)}" data-value="${value}" aria-pressed="${input.judgment === value}">${label}</button>`).join('')}
-            </div>
-            ${input.judgment === 'win' ? `<div class="odds-inline"><label for="odds-${l.id}">${yenMode ? '100円配当' : '倍率'}</label><div class="odds-input-wrap"><input id="odds-${l.id}" class="control" type="text" inputmode="${yenMode ? 'numeric' : 'decimal'}" autocomplete="off" placeholder="${yenMode ? '例：420' : '例：4.2'}" aria-label="${h(selectionText(l))}の${yenMode ? '100円配当' : '倍率'}" data-odds-line="${l.id}" data-scope="${h(key)}" value="${h(displayVal)}"><span class="odds-unit">${yenMode ? '円' : '倍'}</span></div></div>` : ''}
-            <div class="settle-payout-line">
-              <span>払戻予定</span>
-              <strong class="mono ${amount > 0 ? 'positive' : ''}" id="payout-${l.id}">${amount == null ? '未確定' : pt(amount)}</strong>
-            </div>
-          </div>`;
-        }).join('')}
+    ${collapseLosses ? `
+      ${focusLines.length ? `
+        <div class="block">
+          <div class="section-header"><h2>的中・要確認の買い目<span class="count">${focusLines.length}点</span></h2></div>
+          <div class="group">${focusLines.map(l => settleLineCardHTML(l, d.inputs[l.id], key, yenMode)).join('')}</div>
+        </div>
+      ` : '<div class="alert-banner warning">このレースの的中買い目はありません（下の「精算を確定」で完了できます）</div>'}
+      <details class="loss-collapse">
+        <summary><span>不的中の買い目（${lossLines.length}点）を表示</span><span class="chevron" aria-hidden="true">›</span></summary>
+        <div style="border-top:1px solid var(--border-subtle)">${lossLines.map(l => settleLineCardHTML(l, d.inputs[l.id], key, yenMode)).join('')}</div>
+      </details>
+    ` : `
+      <div class="block">
+        <div class="group">${lines.map(l => settleLineCardHTML(l, d.inputs[l.id], key, yenMode)).join('')}</div>
       </div>
-    </div>
+    `}
 
     ${revisions.length ? `
-      <div class="block">
+      <div class="block" style="margin-top:16px">
         <div class="section-header"><h2>精算の変更履歴<span class="count">${revisions.length}</span></h2></div>
         <div class="group">
           ${revisions.map(rev => `<div class="revision-item">
@@ -1811,6 +1919,78 @@ function openStakeSheet(title, currentStake, onApply) {
   });
 }
 
+function openHorseMemoSheet(raceId, tab = ui.horseSheetTab || 'edit') {
+  const r = state.races.find(x => x.id === raceId);
+  if (!r) return;
+  ui.horseSheetTab = tab;
+  const maxNum = r.category === 'overseas' ? 30 : 18;
+  const horses = getRaceAssist(raceId).horses;
+
+  // Highlight horse numbers currently picked in composer or already purchased for this race
+  const pickedSet = new Set();
+  if (ui.compose?.key === raceId && ui.compose.kind !== 'bracket') {
+    ui.compose.groups.slice(0, groupCount(ui.compose)).flat().forEach(n => pickedSet.add(n));
+  }
+  scopeLines(state, scopeKey([raceId])).forEach(l => {
+    if (l.kind !== 'bracket') l.numbers.forEach(n => pickedSet.add(n));
+  });
+  const orderedNums = Array.from({ length: maxNum }, (_, i) => i + 1)
+    .sort((a, b) => Number(pickedSet.has(b)) - Number(pickedSet.has(a)) || a - b);
+
+  const isPaste = tab === 'paste';
+  openSheet(`出走馬メモ · ${titleOf(r)}`, `
+    <div class="segments" style="margin-bottom:12px" role="group" aria-label="入力方法">
+      <button type="button" data-action="horse-sheet-tab" data-race-id="${h(raceId)}" data-tab="edit" aria-pressed="${!isPaste}">馬番ごとに入力</button>
+      <button type="button" data-action="horse-sheet-tab" data-race-id="${h(raceId)}" data-tab="paste" aria-pressed="${isPaste}">出馬表を貼付</button>
+    </div>
+    ${isPaste ? `
+      <form id="horse-paste-form" data-race-id="${h(raceId)}">
+        <label class="field">
+          <span>netkeiba・JRAなどの出馬表テキストを貼り付け</span>
+          <textarea name="paste" class="sheet-textarea" placeholder="例：\n1 1 ドウデュース\n2 3 イクイノックス\n5番 ジャスティンパレス"></textarea>
+        </label>
+        <p class="error" id="dialog-error" hidden></p>
+        <div class="actions-row" style="margin-top:14px">
+          <button type="button" class="btn-secondary" data-sheet-close>キャンセル</button>
+          <button type="submit" class="btn-primary">自動読取して保存</button>
+        </div>
+      </form>
+    ` : `
+      <form id="horse-edit-form" data-race-id="${h(raceId)}">
+        <div class="horse-edit-grid">
+          ${orderedNums.map(n => `<div class="horse-edit-row"><span class="horse-edit-num ${pickedSet.has(n) ? 'is-picked' : ''}">${String(n).padStart(2, '0')}</span><input type="text" name="h_${n}" value="${h(horses[n] || '')}" maxlength="26" placeholder="${pickedSet.has(n) ? '選択中の馬名（任意）' : `${n}番の馬名（任意）`}" autocomplete="off"></div>`).join('')}
+        </div>
+        <div class="actions-row" style="margin-top:14px">
+          <button type="button" class="btn-secondary" data-action="clear-horse-memo" data-race-id="${h(raceId)}">全消去</button>
+          <button type="submit" class="btn-primary">保存する</button>
+        </div>
+      </form>
+    `}
+  `, async form => {
+    if (form.id === 'horse-paste-form') {
+      const text = String(new FormData(form).get('paste') || '');
+      const parsed = parseHorseListText(text, maxNum);
+      const count = Object.keys(parsed).length;
+      if (!count) throw new Error('馬番と馬名を読み取れませんでした。「1 ドウデュース」のように馬番と馬名を含むテキストを貼り付けてください。');
+      saveRaceHorses(raceId, { ...horses, ...parsed });
+      closeSheet();
+      render();
+      toast(`${count}頭の馬名を取り込みました`);
+    } else if (form.id === 'horse-edit-form') {
+      const f = new FormData(form);
+      const next = {};
+      for (let n = 1; n <= maxNum; n++) {
+        const val = String(f.get(`h_${n}`) || '').trim();
+        if (val) next[n] = val;
+      }
+      saveRaceHorses(raceId, next);
+      closeSheet();
+      render();
+      toast(`${Object.keys(next).length}頭の馬名を保存しました`);
+    }
+  });
+}
+
 /* ==========================================================================
    Purchase Execution & Hold-to-Confirm
    ========================================================================== */
@@ -2122,6 +2302,49 @@ document.addEventListener('click', async event => {
       return;
     }
 
+    /* Horse Memo & Finish Auto-Judge */
+    if (action === 'open-horse-sheet') { openHorseMemoSheet(target.dataset.raceId); return; }
+    if (action === 'horse-sheet-tab') { openHorseMemoSheet(target.dataset.raceId, target.dataset.tab); return; }
+    if (action === 'clear-horse-memo') {
+      saveRaceHorses(target.dataset.raceId, {});
+      closeSheet();
+      render();
+      toast('馬名メモを消去しました');
+      return;
+    }
+    if (action === 'apply-finish') {
+      await saving;
+      const raceId = target.dataset.raceId;
+      const f1 = Number($('#fin-1')?.value) || null;
+      const f2 = Number($('#fin-2')?.value) || null;
+      const f3 = Number($('#fin-3')?.value) || null;
+      if (!f1) throw new Error('少なくとも1着の馬番を選択してください。');
+      const picked = [f1, f2, f3].filter(Boolean);
+      if (new Set(picked).size !== picked.length) throw new Error('1着〜3着に同じ馬番は選べません。');
+      const finish = { first: f1, second: f2, third: f3, cancelled: [] };
+      saveRaceFinish(raceId, finish);
+      const d = settlementDraft(state, key, Date.now());
+      const lines = scopeLines(state, key);
+      let wins = 0, losses = 0, skipped = 0;
+      await store.update(s => {
+        const draft = settlementDraft(s, key, Date.now());
+        if (draft.baseVersion !== d.baseVersion) throw new Error('精算結果が更新されました。開き直してください。');
+        for (const l of lines) {
+          const judged = judgeLineByFinish(l, finish);
+          if (!judged) { skipped++; continue; }
+          const prev = draft.inputs[l.id] || { judgment: 'pending', odds: '' };
+          draft.inputs[l.id] = { judgment: judged, odds: judged === 'win' ? (prev.odds || '') : '' };
+          if (judged === 'win') wins++;
+          else if (judged === 'loss') losses++;
+        }
+        draft.updatedAt = new Date().toISOString();
+        s.settlementDrafts[key] = draft;
+      }).then(res => { state = res.state; });
+      render();
+      toast(wins ? `的中 ${wins}点・不的中 ${losses}点を自動判定しました${skipped ? `（手動確認 ${skipped}点）` : ''}` : `全${losses}点を不的中に判定しました${skipped ? `（手動確認 ${skipped}点）` : ''}`);
+      return;
+    }
+
     /* Settlement Controls */
     if (action === 'odds-mode') {
       ui.oddsMode = target.dataset.value;
@@ -2225,6 +2448,7 @@ document.addEventListener('click', async event => {
       if (!await ask('この操作は取り消せません', 'バックアップがないため復元できません。初期元本10,000 ptで新しく開始します。', '全データを削除して開始', true)) return;
       await saving;
       await run('reset', {}, false);
+      clearAllRaceAssist();
       ui.compose = null;
       ui.checkout = null;
       ui.issuing = null;
@@ -2317,7 +2541,7 @@ document.addEventListener('submit', async event => {
   event.preventDefault();
   if (composingIME) return;
   try {
-    if (form.id === 'stake-form') {
+    if (form.id === 'stake-form' || form.id === 'horse-edit-form' || form.id === 'horse-paste-form') {
       try { await sheetHandler?.(form); }
       catch (error) { const err = $('#dialog-error'); if (err) { err.hidden = false; err.textContent = error.message; } }
       return;
