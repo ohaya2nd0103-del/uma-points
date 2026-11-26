@@ -68,8 +68,15 @@ const field = (label, name, type, value, extra = '') =>
 const kvRow = (label, value, valueClass = '') =>
   `<div class="kv-row"><span>${label}</span><span class="mono ${valueClass}">${value}</span></div>`;
 
+function normalizeDigits(text) {
+  return String(text ?? '')
+    .replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xFEE0))
+    .replace(/[．。]/g, '.')
+    .trim();
+}
+
 function yen100ToOdds(text) {
-  const s = String(text ?? '').trim();
+  const s = normalizeDigits(text).replace(/[,，\s円¥￥]/g, '');
   if (!/^\d+$/.test(s)) return s;
   const n = BigInt(s);
   if (n <= 0n) return '0';
@@ -1073,6 +1080,34 @@ function renderCheckout() {
   `;
 }
 
+function ticketHorses(ticket) {
+  if (!ticket || ticket.kind === 'bracket') return null;
+  if (ticket.kind === 'win5') return ticket.races.map(r => getRaceAssist(r.id).horses);
+  return getRaceAssist(ticket.races[0]?.id).horses;
+}
+
+function payoutFormulaHTML(line, input, yenMode) {
+  let amount = null;
+  try { amount = payout(line.stake, input); } catch {}
+  if (input.judgment !== 'win') {
+    return `<span>払戻予定</span><strong class="mono ${amount > 0 ? 'positive' : ''}">${amount == null ? '未確定' : pt(amount)}</strong>`;
+  }
+  const units = line.stake / 100;
+  if (amount == null) {
+    const hasVal = String(input.odds ?? '').trim() !== '';
+    if (yenMode) {
+      return `<span>${hasVal ? '100円以上の金額で入力（例：420）' : `${pt(line.stake)}分（${units}口）を自動計算`}</span><strong class="mono muted">未確定</strong>`;
+    }
+    return `<span>${hasVal ? '1.0以上の数値で入力（例：4.2）' : `${pt(line.stake)}分を自動計算`}</span><strong class="mono muted">未確定</strong>`;
+  }
+  if (yenMode) {
+    const yenNum = Number(oddsToYen100(input.odds));
+    const yenLabel = Number.isFinite(yenNum) ? `${yenNum.toLocaleString('ja-JP')}円` : `${h(oddsToYen100(input.odds))}円`;
+    return `<span>${yenLabel} × ${units}口（${pt(line.stake)}）</span><strong class="mono positive">＝ ${pt(amount)}</strong>`;
+  }
+  return `<span>${h(input.odds)}倍 × ${pt(line.stake)}</span><strong class="mono positive">＝ ${pt(amount)}</strong>`;
+}
+
 function renderIssuing() {
   const ctx = ui.issuing;
   if (!ctx) { go('purchased'); return; }
@@ -1095,7 +1130,7 @@ function renderIssuing() {
       </div>
       <div class="machine-feeder" style="max-height:none">
         <div class="machine-ticket-stage ejecting">
-          ${paperHTML(ticket)}
+          ${paperHTML(ticket, 0, ticketHorses(ticket))}
         </div>
       </div>
       ${ctx.ticketIds.length > 1 ? `<div class="machine-state">他 ${ctx.ticketIds.length - 1}枚の馬券も発行されました</div>` : ''}
@@ -1229,15 +1264,17 @@ function renderTicket(id) {
   const usedNums = t.kind === 'win5' || t.kind === 'bracket' ? [] : [...new Set(t.lines.flatMap(l => l.numbers))].sort((a, b) => a - b);
   const matchedHorses = usedNums.filter(n => horses[n]);
 
+  const tHorses = ticketHorses(t);
+
   main.innerHTML = `
     <div class="ticket-detail">
       ${Array.from({ length: pageCount(t) }, (_, page) => `
         <div class="ticket-page-wrap">
-          ${paperHTML(t, page)}
+          ${paperHTML(t, page, tHorses)}
           <button type="button" class="btn-secondary full" data-action="share-ticket" data-id="${t.id}" data-page="${page}">${pageCount(t) > 1 ? `${page + 1}ページ目の` : '券面の'}画像を保存・共有</button>
         </div>
       `).join('')}
-      ${matchedHorses.length ? `<div class="block"><div class="section-header"><h2>この馬券の馬名メモ</h2></div><div class="group group-pad"><div class="horse-chip-bar" style="margin-top:0">${matchedHorses.map(n => `<span class="horse-tag"><span class="ht-num">${String(n).padStart(2, '0')}</span><span>${h(horses[n])}</span></span>`).join('')}</div></div></div>` : ''}
+      ${t.kind !== 'win5' ? `<div class="block"><button type="button" class="btn-secondary full" data-action="open-horse-sheet" data-race-id="${h(r0.id)}">${matchedHorses.length ? '紙馬券の馬名を編集する' : '紙馬券に馬名を入れる（出走馬メモ）'}</button></div>` : ''}
       <div class="block">
         <div class="group">
           ${kvRow('精算状況', result ? '精算済み' : '未精算')}
@@ -1257,8 +1294,6 @@ function settlementTotal(key) {
 }
 
 function settleLineCardHTML(l, input, key, yenMode) {
-  let amount = null;
-  try { amount = payout(l.stake, input); } catch {}
   const displayVal = yenMode ? oddsToYen100(input.odds) : input.odds;
   const horseTxt = lineHorsesText(l, state.races);
   return `<div class="settle-line ${input.judgment === 'win' ? 'is-win' : ''}">
@@ -1275,11 +1310,16 @@ function settleLineCardHTML(l, input, key, yenMode) {
     <div class="outcome-select" role="group" aria-label="${h(selectionText(l))}の判定">
       ${Object.entries(JUDGMENTS).map(([value, label]) => `<button type="button" data-action="judgment" data-id="${l.id}" data-scope="${h(key)}" data-value="${value}" aria-pressed="${input.judgment === value}">${label}</button>`).join('')}
     </div>
-    ${input.judgment === 'win' ? `<div class="odds-inline"><label for="odds-${l.id}">${yenMode ? '確定配当' : '確定倍率'}</label><div class="odds-input-wrap"><input id="odds-${l.id}" class="control" type="text" inputmode="${yenMode ? 'numeric' : 'decimal'}" autocomplete="off" placeholder="${yenMode ? '100円配当 例：420' : '例：4.2'}" aria-label="${h(selectionText(l))}の${yenMode ? '100円確定配当' : '確定倍率'}" data-odds-line="${l.id}" data-scope="${h(key)}" value="${h(displayVal)}"><span class="odds-unit">${yenMode ? '円' : '倍'}</span></div></div>` : ''}
-    <div class="settle-payout-line">
-      <span>払戻予定</span>
-      <strong class="mono ${amount > 0 ? 'positive' : ''}" id="payout-${l.id}">${amount == null ? '未確定' : pt(amount)}</strong>
-    </div>
+    ${input.judgment === 'win' ? `
+      <div class="payout-calc-box">
+        <label class="payout-calc-label" for="odds-${l.id}">${yenMode ? '公式の払戻金（100円あたり）' : '確定倍率'}</label>
+        <div class="odds-input-wrap">
+          <input id="odds-${l.id}" class="control" type="text" inputmode="${yenMode ? 'numeric' : 'decimal'}" autocomplete="off" placeholder="${yenMode ? '例：420（単勝420円なら420）' : '例：4.2'}" aria-label="${h(selectionText(l))}の${yenMode ? '公式払戻金（100円あたり）' : '確定倍率'}" data-odds-line="${l.id}" data-scope="${h(key)}" value="${h(displayVal)}">
+          <span class="odds-unit">${yenMode ? '円' : '倍'}</span>
+        </div>
+        <div class="payout-calc-formula" id="payout-${l.id}">${payoutFormulaHTML(l, input, yenMode)}</div>
+      </div>
+    ` : `<div class="settle-payout-line" id="payout-${l.id}">${payoutFormulaHTML(l, input, yenMode)}</div>`}
   </div>`;
 }
 
@@ -1337,8 +1377,8 @@ function renderSettlement(key) {
 
     <div class="settle-toolbar">
       <div class="mode-toggle" role="group" aria-label="配当の入力形式">
-        <button type="button" data-action="odds-mode" data-value="yen100" aria-pressed="${yenMode}">100円配当</button>
-        <button type="button" data-action="odds-mode" data-value="odds" aria-pressed="${!yenMode}">倍率</button>
+        <button type="button" data-action="odds-mode" data-value="yen100" aria-pressed="${yenMode}">100円払戻金(円)</button>
+        <button type="button" data-action="odds-mode" data-value="odds" aria-pressed="${!yenMode}">倍率(倍)</button>
       </div>
       <button type="button" class="btn-secondary btn-sm" data-action="mark-loss" data-scope="${h(key)}" ${pendingCount ? '' : 'disabled'}>残りを不的中</button>
     </div>
@@ -1391,12 +1431,9 @@ function updateSettlementDisplay(key, lineId) {
   const d = settlementDraft(state, key, Date.now());
   const lines = scopeLines(state, key);
   const line = lines.find(l => l.id === lineId);
-  let amount = null;
-  try { amount = payout(line.stake, d.inputs[lineId]); } catch {}
   const output = document.getElementById(`payout-${lineId}`);
-  if (output) {
-    output.textContent = amount == null ? '未確定' : pt(amount);
-    output.className = `mono ${amount > 0 ? 'positive' : ''}`;
+  if (output && line) {
+    output.innerHTML = payoutFormulaHTML(line, d.inputs[lineId], ui.oddsMode === 'yen100');
   }
   const total = settlementTotal(key);
   const cost = totalOf(lines);
@@ -1773,7 +1810,7 @@ function renderMachine() {
       ${!done ? `
         <div class="machine-feeder">
           <div class="machine-ticket-stage ${a.ingesting ? 'ingesting' : 'awaiting'}" id="machine-ticket" data-action="machine-insert" role="button" tabindex="0" aria-label="紙馬券を挿入口へ入れる">
-            ${paperHTML(t)}
+            ${paperHTML(t, 0, ticketHorses(t))}
           </div>
         </div>
         ${!a.ingesting ? `
@@ -2402,7 +2439,8 @@ document.addEventListener('click', async event => {
     if (action === 'share-ticket') {
       target.disabled = true;
       try {
-        const status = await shareTicket(state.tickets.find(t => t.id === id), Number(target.dataset.page));
+        const ticket = state.tickets.find(t => t.id === id);
+        const status = await shareTicket(ticket, Number(target.dataset.page), ticketHorses(ticket));
         if (status === 'downloaded') toast('券面PNGを保存しました');
       } finally { target.disabled = false; }
       return;
@@ -2519,7 +2557,9 @@ document.addEventListener('input', event => {
   const key = target.dataset.scope;
   const lineId = target.dataset.oddsLine;
   const d = settlementDraft(state, key, Date.now());
-  const normalizedOdds = ui.oddsMode === 'yen100' ? yen100ToOdds(target.value) : target.value;
+  const normalizedOdds = ui.oddsMode === 'yen100'
+    ? yen100ToOdds(target.value)
+    : normalizeDigits(target.value).replace(/[,，\s倍xX×]/g, '');
   const input = { ...d.inputs[lineId], odds: normalizedOdds };
   const indicator = $('#save-state');
   if (indicator) indicator.textContent = '保存中…';

@@ -34,7 +34,26 @@ function ticketDateMeta(race) {
   return `${race.date}${origin}`;
 }
 
-export function paperHTML(ticket, page = 0) {
+function resolveLineHorseText(ticket, line, horses) {
+  if (!horses || ticket.kind === 'bracket') return '';
+  if (ticket.kind === 'win5') {
+    const parts = line.numbers.map((n, i) => {
+      const map = Array.isArray(horses) ? horses[i] : null;
+      const name = map?.[n];
+      return name ? `${i + 1}:${name}` : '';
+    }).filter(Boolean);
+    return parts.join(' / ');
+  }
+  const map = Array.isArray(horses) ? horses[0] : horses;
+  if (!map) return '';
+  const names = line.numbers.map(n => map[n] || '');
+  if (!names.some(Boolean)) return '';
+  if (line.numbers.length === 1) return names[0];
+  const sep = TYPES[ticket.kind]?.ordered ? ' → ' : ' − ';
+  return line.numbers.map(n => map[n] || `${String(n).padStart(2, '0')}番`).join(sep);
+}
+
+export function paperHTML(ticket, page = 0, horses = null) {
   const h = escapeHTML;
   const race = ticket.races[0];
   const rows = ticket.lines.slice(page * 30, page * 30 + 30);
@@ -45,6 +64,17 @@ export function paperHTML(ticket, page = 0) {
   const barcodeSpans = bars.map((w, idx) =>
     idx % 2 === 0 ? `<i style="width:${w}px"></i>` : `<em style="width:${w}px"></em>`
   ).join('');
+
+  const renderLine = l => {
+    const horseTxt = resolveLineHorseText(ticket, l, horses);
+    const singleInline = horseTxt && l.numbers.length === 1 && ticket.kind !== 'win5';
+    return `<div class="paper-line-wrap">
+      <div class="paper-line">
+        <span class="paper-nums">${h(selectionText(l))}</span>${singleInline ? `<span class="paper-horse-inline">${h(horseTxt)}</span>` : ''}<span class="paper-dots" aria-hidden="true"></span><small class="paper-amt">${l.stake.toLocaleString('ja-JP')} pt</small>
+      </div>
+      ${horseTxt && !singleInline ? `<div class="paper-horse-sub">${h(horseTxt)}</div>` : ''}
+    </div>`;
+  };
 
   if (ticket.kind === 'win5') {
     return `<div class="paper paper-authentic paper-win5" aria-label="${h(kindName)}の馬券">
@@ -63,7 +93,7 @@ export function paperHTML(ticket, page = 0) {
           <span class="paper-race">5レース指定</span>
         </div>
         <div class="paper-win5-list">${ticket.races.map((r, i) => `<div class="paper-leg"><span class="paper-leg-no">${i + 1}</span><span>${h(r.date)}</span><strong>${h(r.venue)} ${r.number}R</strong></div>`).join('')}</div>
-        <div class="paper-lines">${rows.map(l => `<div class="paper-line"><span class="paper-nums">${h(selectionText(l))}</span><span class="paper-dots" aria-hidden="true"></span><small class="paper-amt">${l.stake.toLocaleString('ja-JP')} pt</small></div>`).join('')}</div>
+        <div class="paper-lines">${rows.map(renderLine).join('')}</div>
         <div class="paper-foot">
           <div class="paper-foot-row"><span>合計 <strong>${ticket.lines.length}点</strong></span><strong>${totalStake.toLocaleString('ja-JP')} pt</strong></div>
           <div class="paper-foot-meta"><span class="paper-barcode" aria-hidden="true">${barcodeSpans}</span><span class="paper-serial">${serial} · ${page + 1}/${pageCount(ticket)}</span></div>
@@ -90,7 +120,7 @@ export function paperHTML(ticket, page = 0) {
           ${race.name ? `<div class="paper-name">${race.grade ? `[${h(race.grade)}] ` : ''}${h(race.name)}</div>` : ''}
         </div>
       </div>
-      <div class="paper-lines">${rows.map(l => `<div class="paper-line"><span class="paper-nums">${h(selectionText(l))}</span><span class="paper-dots" aria-hidden="true"></span><small class="paper-amt">${l.stake.toLocaleString('ja-JP')} pt</small></div>`).join('')}</div>
+      <div class="paper-lines">${rows.map(renderLine).join('')}</div>
       <div class="paper-foot">
         <div class="paper-foot-row"><span>合計 <strong>${ticket.lines.length}点</strong></span><strong>${totalStake.toLocaleString('ja-JP')} pt</strong></div>
         <div class="paper-foot-meta"><span class="paper-barcode" aria-hidden="true">${barcodeSpans}</span><span class="paper-serial">${serial} · ${page + 1}/${pageCount(ticket)}</span></div>
@@ -99,7 +129,7 @@ export function paperHTML(ticket, page = 0) {
   </div>`;
 }
 
-export function ticketCanvas(ticket, page = 0, scale = 2) {
+export function ticketCanvas(ticket, page = 0, scale = 2, horses = null) {
   const lines = ticket.lines.slice(page * 30, page * 30 + 30);
   const isWin5 = ticket.kind === 'win5';
   const race = ticket.races[0];
@@ -108,9 +138,15 @@ export function ticketCanvas(ticket, page = 0, scale = 2) {
   const bodyX = stubW + 16;
   const bodyW = width - bodyX - 16;
   const headerH = isWin5 ? 208 : 114;
-  const lineH = 26;
+  const rowLayouts = lines.map(l => {
+    const horseTxt = resolveLineHorseText(ticket, l, horses);
+    const singleInline = Boolean(horseTxt && l.numbers.length === 1 && !isWin5);
+    const hasSub = Boolean(horseTxt && !singleInline);
+    return { line: l, horseTxt, singleInline, hasSub, h: hasSub ? 40 : 26 };
+  });
+  const linesTotalH = rowLayouts.reduce((acc, r) => acc + r.h, 0);
   const footerH = 74;
-  const height = Math.max(248, headerH + lines.length * lineH + footerH);
+  const height = Math.max(248, headerH + linesTotalH + footerH);
   const canvas = document.createElement('canvas');
   canvas.width = width * scale;
   canvas.height = height * scale;
@@ -212,17 +248,26 @@ export function ticketCanvas(ticket, page = 0, scale = 2) {
   };
   rule(headerH - 16);
 
-  // Lines
-  lines.forEach((l, i) => {
-    const y = headerH - 4 + i * lineH;
+  // Lines with horse names
+  let curY = headerH - 4;
+  rowLayouts.forEach(({ line: l, horseTxt, singleInline, hasSub, h: rowH }) => {
     c.fillStyle = '#182b22';
     c.textAlign = 'left';
     c.font = `700 ${isWin5 ? 12 : 16}px ui-monospace, "Hiragino Sans", monospace`;
-    c.fillText(selectionText(l), bodyX, y, bodyW - 92);
+    const mainLabel = singleInline ? `${selectionText(l)} ${horseTxt}` : selectionText(l);
+    c.fillText(mainLabel, bodyX, curY, bodyW - 92);
 
     c.textAlign = 'right';
     c.font = '700 13px ui-monospace, "Hiragino Sans", monospace';
-    c.fillText(`${l.stake.toLocaleString('ja-JP')} pt`, width - 16, y + 2, 90);
+    c.fillText(`${l.stake.toLocaleString('ja-JP')} pt`, width - 16, curY + 2, 90);
+
+    if (hasSub) {
+      c.textAlign = 'left';
+      c.fillStyle = '#475a50';
+      c.font = '600 10px "Hiragino Sans", sans-serif';
+      c.fillText(horseTxt, bodyX, curY + 20, bodyW);
+    }
+    curY += rowH;
   });
 
   // Footer
@@ -253,8 +298,8 @@ export function ticketCanvas(ticket, page = 0, scale = 2) {
   return canvas;
 }
 
-export async function shareTicket(ticket, page = 0) {
-  const canvas = ticketCanvas(ticket, page, 3);
+export async function shareTicket(ticket, page = 0, horses = null) {
+  const canvas = ticketCanvas(ticket, page, 3, horses);
   const blob = await new Promise((resolve, reject) =>
     canvas.toBlob(b => b ? resolve(b) : reject(new Error('画像を作成できません。')), 'image/png')
   );
