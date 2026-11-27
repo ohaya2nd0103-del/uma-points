@@ -2,11 +2,11 @@ import { catalog } from './catalog.js';
 import { LocalStore } from './storage.js';
 import {
   TYPES, CATEGORIES, SURFACES, CLASSES, JUDGMENTS, METHODS,
-  uid, jpDay, scopeKey, balance, allLines, scopeLines, scopeTickets,
+  uid, clone, jpDay, scopeKey, balance, allLines, scopeLines, scopeTickets,
   isLocked, isSettled, selectionText, allowedMethods, generate, preview,
   settlementDraft, payout, sum, dispatch, performances, metrics, classify, inPeriod
 } from './core.js';
-import { escapeHTML as h, paperHTML, pageCount, shareTicket } from './tickets.js';
+import { escapeHTML as h, paperHTML, pageCount, shareTicket, ticketDataURL, downloadTicketPNG } from './tickets.js';
 import {
   gameCalendar, gamePeriod, currentGamePeriod, filterPrograms,
   raceFromProgram, calendarMigration, gradeClass
@@ -14,6 +14,7 @@ import {
 import {
   parseHorseListText, judgeLineByFinish, getRaceAssist,
   saveRaceHorses, saveRaceFinish, clearAllRaceAssist,
+  exportAllRaceAssist, replaceAllRaceAssist, createBackupObject, parseBackupText,
   horseLabel, lineHorsesText, resultSearchURL
 } from './race-assist.js';
 
@@ -25,6 +26,7 @@ const cartDock = $('#cart-dock');
 const offlineBanner = $('#offline-banner');
 
 const THEME_KEY = 'uma-points-theme';
+const WELCOME_KEY = 'uma-points-welcome-v1';
 const STAKE_PRESETS = [100, 200, 300, 500, 1000, 2000, 3000, 5000];
 const MS_STAKE_MARKS = [100, 200, 300, 500, 1000, 3000, 5000];
 const DISTANCE_PRESETS = [1200, 1400, 1600, 1800, 2000, 2200, 2400];
@@ -110,7 +112,13 @@ const icons = {
   trash: '<path d="M4.5 6.5h15M9.5 4h5M7 6.5l.8 12a1.5 1.5 0 0 0 1.5 1.4h5.4a1.5 1.5 0 0 0 1.5-1.4l.8-12"/>',
   cart: '<circle cx="9.5" cy="19" r="1.4"/><circle cx="17" cy="19" r="1.4"/><path d="M3.5 5h2.4l2.1 10h9.8l2-7.2H6.5"/>',
   trophy: '<path d="M7 4.5h10v4a5 5 0 0 1-10 0v-4Z"/><path d="M7 6H4.5v2A2.5 2.5 0 0 0 7 10.5M17 6h2.5v2A2.5 2.5 0 0 1 17 10.5M12 13.5V18M8.5 19.5h7"/>',
-  pencil: '<path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/><path d="m14.5 5.5 4 4"/>'
+  pencil: '<path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/><path d="m14.5 5.5 4 4"/>',
+  share: '<path d="M12 3.5v11M8 7.5 12 3.5l4 4"/><path d="M5 12.5v6a1.5 1.5 0 0 0 1.5 1.5h11a1.5 1.5 0 0 0 1.5-1.5v-6"/>',
+  download: '<path d="M12 4v11M8 11l4 4 4-4"/><path d="M5 18.5h14"/>',
+  upload: '<path d="M12 15V4M8 8l4-4 4 4"/><path d="M5 18.5h14"/>',
+  help: '<circle cx="12" cy="12" r="9"/><path d="M9.5 9.2a2.6 2.6 0 0 1 5 .8c0 1.6-2.5 2-2.5 3.5M12 17h.01"/>',
+  refresh: '<path d="M20 11a8 8 0 1 0 1.7 5M20 4v7h-7"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4.5A1.5 1.5 0 0 1 3 13.5v-9A1.5 1.5 0 0 1 4.5 3h9A1.5 1.5 0 0 1 15 4.5V5"/>'
 };
 const icon = (name, cls = '') => `<svg class="icon ${cls}" viewBox="0 0 24 24" aria-hidden="true">${icons[name]}</svg>`;
 
@@ -120,6 +128,7 @@ let ui = {
   raceSearch: '',
   oddsMode: 'yen100',
   horseSheetTab: 'edit',
+  persistGranted: null,
   history: { search: '', status: '', outcome: '', kind: '', venue: '', from: '', to: '' },
   analysis: { period: 'all', anchor: jpDay(Date.now()), dimension: 'category', balance: false, bars: false },
   checkout: null,
@@ -168,6 +177,15 @@ applyTheme();
    ========================================================================== */
 
 const ROOT_PAGES = new Set(['races', 'purchased', 'history', 'analysis', 'settings']);
+const TRANSIENT_PAGES = new Set(['checkout', 'issuing', 'machine']);
+
+function shouldShowWelcome() {
+  try { return !localStorage.getItem(WELCOME_KEY) && state.orders.length === 0; }
+  catch { return false; }
+}
+function dismissWelcome() {
+  try { localStorage.setItem(WELCOME_KEY, '1'); } catch {}
+}
 
 function currentRoute() {
   const [page = 'races', encoded = ''] = (location.hash.slice(1) || 'races').split('/');
@@ -185,11 +203,12 @@ function go(route, { replace = false } = {}) {
   clearToast();
   const prev = location.hash.slice(1) || 'races';
   if (prev === route) { render(); return; }
+  const prevPage = prev.split('/')[0];
   const nextPage = route.split('/')[0];
   if (ROOT_PAGES.has(nextPage)) {
     ui.navStack = [];
-  } else if (!replace && prev) {
-    ui.navStack.push(prev);
+  } else if (!replace && prev && !TRANSIENT_PAGES.has(prevPage) && !(prevPage === 'settle' && nextPage === 'scope')) {
+    if (ui.navStack.at(-1) !== prev) ui.navStack.push(prev);
     if (ui.navStack.length > 20) ui.navStack.shift();
   }
   location.hash = route;
@@ -436,6 +455,26 @@ function renderRaces() {
 
   main.innerHTML = `
     ${warning()}
+    ${shouldShowWelcome() ? `
+      <div class="welcome-card" id="welcome-card">
+        <div class="welcome-head">
+          <div>
+            <span class="status-pill positive">現金なし・登録不要・自動保存</span>
+            <h2>うまポイントへようこそ</h2>
+          </div>
+          <button type="button" class="welcome-close" data-action="dismiss-welcome" aria-label="案内を閉じる">${icon('close', 'sm')}</button>
+        </div>
+        <ol class="welcome-steps">
+          <li>レースの<strong>「塗る」</strong>から本物風マークシートで発券</li>
+          <li>発行した<strong>馬名入り紙馬券</strong>を画像で保存・共有</li>
+          <li>レース後は<strong>1〜3着＋100円払戻金</strong>で自動精算</li>
+        </ol>
+        <div class="welcome-foot">
+          <small>初期 10,000 pt（毎月3,000 pt補充）・JRA/地方公式ではありません</small>
+          <button type="button" class="btn-ghost btn-sm" data-action="dismiss-welcome">閉じる</button>
+        </div>
+      </div>
+    ` : ''}
     <div class="block">
       <div class="week-bar">
         <div class="week-stepper">
@@ -453,7 +492,7 @@ function renderRaces() {
         <div class="search-box">
           ${icon('search', 'search-icon')}
           <input id="race-search" type="search" value="${h(ui.raceSearch)}" placeholder="年間1,871レースから検索" autocomplete="off" aria-label="レース名・競馬場で年間検索">
-          ${ui.raceSearch ? `<button type="button" class="search-clear" data-action="clear-race-search" aria-label="検索をクリア">${icon('close', 'sm')}</button>` : ''}
+          <button type="button" class="search-clear" id="race-search-clear" data-action="clear-race-search" aria-label="検索をクリア" ${ui.raceSearch ? '' : 'hidden'}>${icon('close', 'sm')}</button>
         </div>
         <button type="button" class="filter-trigger ${fCount ? 'active' : ''}" data-action="open-race-filter" aria-label="詳細絞り込み">
           ${icon('filter', 'sm')}
@@ -727,13 +766,54 @@ function comboResult(c, max = 18) {
   catch (error) { return { lines: [], error: error.message }; }
 }
 
+function otherGroupNumbers(c) {
+  const gCount = groupCount(c);
+  if (gCount <= 1 || c.kind === 'bracket' || c.kind === 'win5') return new Set();
+  const out = new Set();
+  for (let i = 0; i < gCount; i++) {
+    if (i !== c.active) c.groups[i].forEach(n => out.add(n));
+  }
+  return out;
+}
+
+function composeHintText(c, result, totalStake) {
+  if (result.lines.length) {
+    return `1点 ${pt(c.stake)}${totalStake > balance(state) ? '（残高不足）' : ''}`;
+  }
+  if (c.kind === 'win5') {
+    if (new Set(c.raceIds).size !== 5 || c.raceIds.includes('')) return '異なる5レースをすべて選んでください';
+    const emptyIdx = c.groups.slice(0, 5).findIndex(g => !g.length);
+    return emptyIdx >= 0 ? `第${emptyIdx + 1}レースの馬番をマーク` : '馬番をマークしてください';
+  }
+  const unitLabel = c.kind === 'bracket' ? '枠番' : '馬番';
+  const size = TYPES[c.kind].size;
+  if (c.method === 'box') {
+    const need = Math.max(1, size - c.groups[0].length);
+    return `あと${need}つ${unitLabel}をマークすると成立`;
+  }
+  if (c.method === 'wheel' || c.method === 'multi') {
+    if (!c.groups[0].length) return `まず「軸」をマークしてください`;
+    if (c.groups[0].length >= size) return `軸は${size - 1}頭までにしてください`;
+    if (!c.groups[1].length) return `「相手」をマークしてください`;
+    return `軸以外の${unitLabel}を「相手」にマーク`;
+  }
+  const gCount = groupCount(c);
+  if (gCount === 1) return `${unitLabel}を1つ以上マークしてください`;
+  for (let i = 0; i < gCount; i++) {
+    if (!c.groups[i].length) return `「${groupName(c, i)}」をマークしてください`;
+  }
+  return `異なる${unitLabel}の組み合わせにしてください`;
+}
+
 function numberGridHTML(c, max, horses = {}) {
   const isBracket = c.kind === 'bracket';
   const activeNums = c.groups[c.active];
+  const otherNums = otherGroupNumbers(c);
   const hasAnyName = !isBracket && Object.keys(horses).length > 0;
   return `<div class="number-grid ${isBracket ? 'is-bracket' : ''}" id="number-grid">${Array.from({ length: max }, (_, i) => i + 1).map(n => {
     const hName = !isBracket ? horses[n] : '';
-    return `<button type="button" class="num-cell ${isBracket ? `waku waku-${n}` : ''} ${hasAnyName ? 'has-name' : ''}" aria-label="${n}${isBracket ? '枠' : '番'}${hName ? ' ' + h(hName) : ''}" aria-pressed="${activeNums.includes(n)}" data-action="number" data-number="${n}"><span class="ms-num-oval"><span>${String(n).padStart(2, '0')}</span></span>${hasAnyName ? `<span class="ms-num-name">${h(hName || '')}</span>` : ''}</button>`;
+    const isOther = otherNums.has(n);
+    return `<button type="button" class="num-cell ${isBracket ? `waku waku-${n}` : ''} ${hasAnyName ? 'has-name' : ''} ${isOther ? 'is-other-picked' : ''}" aria-label="${n}${isBracket ? '枠' : '番'}${hName ? ' ' + h(hName) : ''}" aria-pressed="${activeNums.includes(n)}" data-action="number" data-number="${n}"><span class="ms-num-oval"><span>${String(n).padStart(2, '0')}</span></span>${hasAnyName ? `<span class="ms-num-name">${h(hName || '')}</span>` : ''}</button>`;
   }).join('')}</div>`;
 }
 
@@ -777,9 +857,11 @@ function syncComposeUI() {
   const gCount = groupCount(c);
   const horses = c.kind === 'win5' ? {} : getRaceAssist(c.raceIds[0]).horses;
 
+  const otherNums = otherGroupNumbers(c);
   document.querySelectorAll('#number-grid .num-cell').forEach(btn => {
     const n = Number(btn.dataset.number);
     btn.setAttribute('aria-pressed', String(activeNums.includes(n)));
+    btn.classList.toggle('is-other-picked', otherNums.has(n));
   });
 
   document.querySelectorAll('.group-tab').forEach(tab => {
@@ -806,7 +888,7 @@ function syncComposeUI() {
   const countEl = $('#combo-count');
   if (countEl) countEl.textContent = `${result.lines.length}点 · ${pt(totalStake)}`;
   const subEl = $('#combo-sub');
-  if (subEl) subEl.textContent = `1点 ${pt(c.stake)}${totalStake > balance(state) ? '（残高不足）' : ''}`;
+  if (subEl) subEl.textContent = composeHintText(c, result, totalStake);
 
   const validWin5 = c.kind !== 'win5' || (new Set(c.raceIds).size === 5 && !c.raceIds.includes(''));
   const enabled = Boolean(result.lines.length && validWin5);
@@ -879,7 +961,7 @@ function renderCompose(id) {
       ${errorBox()}
       <div class="sticky-bar-row">
         <div class="sticky-meta">
-          <span class="sm-sub" id="combo-sub">1点 ${pt(c.stake)}${totalStake > balance(state) ? '（残高不足）' : ''}</span>
+          <span class="sm-sub" id="combo-sub">${h(composeHintText(c, result, totalStake))}</span>
           <span class="sm-val" id="combo-count">${result.lines.length}点 · ${pt(totalStake)}</span>
         </div>
         <div class="sticky-cta-pair">
@@ -966,7 +1048,7 @@ function renderCart() {
   const grouped = new Map();
   state.drafts.forEach(d => {
     const k = scopeKey(d.raceIds);
-    if (!grouped.has(k)) grouped.set(k, { title: draftRaceText(d), items: [] });
+    if (!grouped.has(k)) grouped.set(k, { title: draftRaceText(d), raceId: d.kind === 'win5' ? '' : d.raceIds[0], isWin5: d.kind === 'win5', items: [] });
     grouped.get(k).items.push(d);
   });
   const overBudget = p.total > p.balanceBefore;
@@ -980,11 +1062,16 @@ function renderCart() {
       <div class="block">
         <div class="section-header">
           <h2>買い目<span class="count">${p.lines.length}点</span></h2>
-          ${state.drafts.length > 1 ? '<button type="button" class="btn-ghost btn-sm" data-action="stake-bulk">全点の金額を揃える</button>' : ''}
+          ${state.drafts.length > 1 ? '<div style="display:flex;gap:4px"><button type="button" class="btn-ghost btn-sm" data-action="stake-bulk">金額を揃える</button><button type="button" class="btn-ghost btn-sm danger" data-action="draft-clear-all">全削除</button></div>' : ''}
         </div>
-        ${[...grouped.values()].map(g => `
+        ${[...grouped.values()].map(g => {
+          const canAddMore = g.raceId && !g.isWin5 && !isSettled(state, g.raceId);
+          return `
           <div class="block" style="margin-bottom:12px">
-            <div class="section-header" style="margin-bottom:6px"><h2>${h(g.title)}</h2></div>
+            <div class="section-header" style="margin-bottom:6px">
+              <h2>${h(g.title)}</h2>
+              ${canAddMore ? `<button type="button" class="btn-ghost btn-sm" data-action="cart-add-more" data-race-id="${h(g.raceId)}">＋ 買い目を追加</button>` : ''}
+            </div>
             <div class="group">
               ${g.items.map(d => {
                 const excluded = d.raceIds.some(id => isSettled(state, id));
@@ -1011,8 +1098,8 @@ function renderCart() {
                 </div>`;
               }).join('')}
             </div>
-          </div>
-        `).join('')}
+          </div>`;
+        }).join('')}
       </div>
     ` : `<div class="group">${empty('購入予定はありません', 'レースからマークシートを塗って追加してください。', routeLink('races', 'レースを探す', 'btn-secondary btn-sm'))}</div>`}
 
@@ -1111,9 +1198,11 @@ function payoutFormulaHTML(line, input, yenMode) {
 function renderIssuing() {
   const ctx = ui.issuing;
   if (!ctx) { go('purchased'); return; }
-  const ticket = state.tickets.find(t => t.id === ctx.ticketIds[0]);
+  const idx = Math.max(0, Math.min(ctx.index || 0, ctx.ticketIds.length - 1));
+  ctx.index = idx;
+  const ticket = state.tickets.find(t => t.id === ctx.ticketIds[idx]);
   if (!ticket) { go('purchased'); return; }
-  header('発券完了', `scope/${encodeURIComponent(ctx.scope)}`);
+  header('発券完了', 'purchased');
   main.innerHTML = `
     <div class="machine">
       <div class="machine-head">
@@ -1133,7 +1222,13 @@ function renderIssuing() {
           ${paperHTML(ticket, 0, ticketHorses(ticket))}
         </div>
       </div>
-      ${ctx.ticketIds.length > 1 ? `<div class="machine-state">他 ${ctx.ticketIds.length - 1}枚の馬券も発行されました</div>` : ''}
+      ${ctx.ticketIds.length > 1 ? `
+        <div class="issuing-pager">
+          <button type="button" class="btn-secondary btn-sm" data-action="issuing-step" data-delta="-1" ${idx === 0 ? 'disabled' : ''}>‹ 前の馬券</button>
+          <span class="issuing-pager-label">${idx + 1} / ${ctx.ticketIds.length}枚目</span>
+          <button type="button" class="btn-secondary btn-sm" data-action="issuing-step" data-delta="1" ${idx === ctx.ticketIds.length - 1 ? 'disabled' : ''}>次の馬券 ›</button>
+        </div>
+      ` : ''}
     </div>
 
     <div class="block stack">
@@ -1518,7 +1613,7 @@ function renderHistory() {
         <div class="search-box">
           ${icon('search', 'search-icon')}
           <input id="history-search" type="search" value="${h(f.search || '')}" placeholder="競馬場・レース名・券種で検索" autocomplete="off" aria-label="履歴を検索">
-          ${f.search ? `<button type="button" class="search-clear" data-action="clear-history-search" aria-label="検索をクリア">${icon('close', 'sm')}</button>` : ''}
+          <button type="button" class="search-clear" id="history-search-clear" data-action="clear-history-search" aria-label="検索をクリア" ${f.search ? '' : 'hidden'}>${icon('close', 'sm')}</button>
         </div>
         <button type="button" class="filter-trigger ${fCount ? 'active' : ''}" data-action="open-history-filter" aria-label="詳細絞り込み">
           ${icon('filter', 'sm')}
@@ -1592,7 +1687,7 @@ function graphHTML(items, a) {
     running += amount;
     if (inPeriod(day + 'T12:00:00+09:00', a.period, a.anchor + 'T12:00:00+09:00')) points.push({ day, value: running });
   });
-  if (!points.length) return empty('データなし', '精算が完了すると推移グラフが表示されます。');
+  if (!points.length) return empty('データなし', '精算が完了すると推移グラフが表示されます。', routeLink('races', 'レースを選んで塗る', 'btn-secondary btn-sm'));
   const values = points.map(p => p.value);
   const min = Math.min(0, ...values);
   const max = Math.max(1, ...values);
@@ -1725,6 +1820,10 @@ function renderPoints() {
 function renderSettings() {
   header('設定');
   const theme = getTheme();
+  const raceCount = purchasedScopes(true).length;
+  const ticketCount = state.tickets.length;
+  const hasUpdate = Boolean(workerRegistration?.waiting);
+  const persistLabel = ui.persistGranted === true ? '保護有効' : ui.persistGranted === false ? 'ブラウザ管理' : '自動保存中';
   main.innerHTML = `
     <div class="block">
       <div class="section-header"><h2>外観</h2></div>
@@ -1738,16 +1837,59 @@ function renderSettings() {
     </div>
 
     <div class="block">
-      <div class="section-header"><h2>データとアプリ</h2></div>
+      <div class="section-header"><h2>ガイドと共有</h2></div>
       <div class="group">
-        <button type="button" class="group-item" data-action="persist">
-          <span><strong>データを端末に保持</strong><br><small>ブラウザによる自動消去を抑止します</small></span>
+        <button type="button" class="group-item" data-action="open-guide-sheet">
+          <span><strong>使い方ガイド</strong><br><small>発券から精算までの3ステップと活用ヒント</small></span>
           <span class="chevron" aria-hidden="true">›</span>
         </button>
-        ${workerRegistration?.waiting ? `<button type="button" class="group-item" data-action="update-app">
-          <span><strong class="positive">更新して再読み込み</strong><br><small>新しいバージョンを適用します</small></span>
+        <button type="button" class="group-item" data-action="share-app">
+          <span><strong>このアプリを共有・URLをコピー</strong><br><small>友達やXへリンクを送れます</small></span>
           <span class="chevron" aria-hidden="true">›</span>
-        </button>` : ''}
+        </button>
+      </div>
+    </div>
+
+    <div class="block">
+      <div class="section-header"><h2>データ管理・引き継ぎ<span class="count">${raceCount}レース · ${ticketCount}枚</span></h2></div>
+      <div class="group">
+        <button type="button" class="group-item" data-action="open-backup-sheet">
+          <span><strong>バックアップを保存・引き継ぎ</strong><br><small>ファイル保存やコピーで他ブラウザ・端末へ移行</small></span>
+          <span class="chevron" aria-hidden="true">›</span>
+        </button>
+        <button type="button" class="group-item" data-action="open-restore-sheet">
+          <span><strong>バックアップから復元</strong><br><small>保存したファイル・引き継ぎテキストを読み込む</small></span>
+          <span class="chevron" aria-hidden="true">›</span>
+        </button>
+        <button type="button" class="group-item" data-action="persist">
+          <span><strong>端末データの保護を依頼</strong><br><small>現在の状態：${h(persistLabel)}</small></span>
+          <span class="chevron" aria-hidden="true">›</span>
+        </button>
+        ${hasUpdate ? `<button type="button" class="group-item" data-action="update-app">
+          <span><strong class="positive">更新して再読み込み</strong><br><small>新しいバージョンが届いています（データは保持）</small></span>
+          <span class="chevron" aria-hidden="true">›</span>
+        </button>` : `<button type="button" class="group-item" data-action="check-update">
+          <span><strong>アプリの更新を確認</strong><br><small>最新の状態か確認します（データは保持）</small></span>
+          <span class="chevron" aria-hidden="true">›</span>
+        </button>`}
+      </div>
+      <p class="settings-footnote">データは端末内に自動保存され、外部サーバーへ送信されません。Xなどのアプリ内ブラウザから長く続ける場合は、Safariで開いて「ホーム画面に追加」すると7日以上空いてもデータが消えにくくなります。</p>
+    </div>
+
+    <div class="block">
+      <div class="section-header"><h2>このアプリについて</h2></div>
+      <div class="group">
+        <details>
+          <summary><span>免責事項・プライバシー</span><span class="chevron" aria-hidden="true">›</span></summary>
+          <div class="legal-body">
+            <ul>
+              <li>本アプリは架空ポイント（初期 10,000 pt・翌月から毎月 3,000 pt）のみを使う無料シミュレーションです。実際の金銭のやり取り・投票・換金・課金は一切ありません。</li>
+              <li>JRA・地方競馬（NAR）その他関係団体の公式サービスではありません。</li>
+              <li>購入・精算・馬名メモなどの記録はすべてご利用端末内のみに保存され、開発者や外部サーバーへ送信されません。</li>
+              <li>内蔵の年間カレンダーは参考データに基づく目安であり、公式の開催日・条件と異なる場合があります。</li>
+            </ul>
+          </div>
+        </details>
         <details style="border-top:1px solid var(--border-subtle)">
           <summary><span>データ出典</span><span class="chevron" aria-hidden="true">›</span></summary>
           <div class="source-links" style="border-top:1px solid var(--border-subtle)">
@@ -2028,6 +2170,147 @@ function openHorseMemoSheet(raceId, tab = ui.horseSheetTab || 'edit') {
   });
 }
 
+function openGuideSheet() {
+  openSheet('使い方ガイド', `
+    <div class="guide-list">
+      <div class="guide-step"><span class="guide-num">1</span><div><strong>レースを選んで「塗る」</strong><p>年間1,871レースから探すか、手動追加してマークシートを開きます。出走馬メモにnetkeiba等の出馬表を貼り付けると馬名も表示されます。</p></div></div>
+      <div class="guide-step"><span class="guide-num">2</span><div><strong>マークシートで発券＆紙馬券を保存</strong><p>券種・馬番・1点金額を塗りつぶして発券。馬名入りの紙馬券はPNG画像として保存・Xへ共有できます。</p></div></div>
+      <div class="guide-step"><span class="guide-num">3</span><div><strong>確定着順＆100円払戻金で自動精算</strong><p>レース後に1〜3着を選ぶと全買い目を自動判定。公式の100円あたり払戻金を入れるだけで購入口数分を自動計算し、自動払戻機で受け取れます。</p></div></div>
+    </div>
+    <p class="settings-footnote" style="margin:0 0 14px">※ 初期10,000 pt（翌月から毎月3,000 pt補充）の無料シミュレーションです。現金・換金はありません。データはご利用端末内に自動保存されます。</p>
+    <button type="button" class="btn-primary full" data-sheet-close>閉じる</button>
+  `);
+}
+
+function openTicketImageSheet(ticket, page) {
+  const horses = ticketHorses(ticket);
+  const dataUrl = ticketDataURL(ticket, page, 3, horses);
+  const hasNativeShare = Boolean(navigator.share && navigator.canShare);
+  openSheet('紙馬券の画像', `
+    <div class="ticket-preview-wrap">
+      <img class="ticket-preview-img" src="${dataUrl}" alt="紙馬券の画像プレビュー">
+    </div>
+    <p class="settings-footnote" style="margin:0 0 14px;text-align:center">スマホでは上の画像を長押しして「写真に保存」できます。</p>
+    <div class="stack">
+      ${hasNativeShare ? `<button type="button" class="btn-primary full" data-action="native-share-ticket" data-id="${h(ticket.id)}" data-page="${page}">${icon('share', 'sm')}<span>共有シートで送る（X・写真保存）</span></button>` : ''}
+      <button type="button" class="${hasNativeShare ? 'btn-secondary' : 'btn-primary'} full" data-action="download-ticket-png" data-id="${h(ticket.id)}" data-page="${page}">${icon('download', 'sm')}<span>PNG画像をダウンロード</span></button>
+      <button type="button" class="btn-ghost full" data-sheet-close>閉じる</button>
+    </div>
+  `);
+}
+
+function openBackupSheet() {
+  const raceCount = purchasedScopes(true).length;
+  const ticketCount = state.tickets.length;
+  openSheet('バックアップを保存・引き継ぎ', `
+    <p style="font-size:13px;color:var(--ink-secondary);line-height:1.6;margin-bottom:14px">
+      現在の残高（${pt(balance(state))}）・購入 ${raceCount}レース・紙馬券 ${ticketCount}枚・出走馬メモをまとめてバックアップします。X内ブラウザからSafari／ホーム画面へ移すときにも使えます。
+    </p>
+    <div class="stack">
+      <button type="button" class="btn-primary full" data-action="backup-download">${icon('download', 'sm')}<span>JSONファイルとして保存</span></button>
+      <button type="button" class="btn-secondary full" data-action="backup-copy">${icon('copy', 'sm')}<span>引き継ぎテキストをコピー</span></button>
+      <button type="button" class="btn-ghost full" data-sheet-close>閉じる</button>
+    </div>
+  `);
+}
+
+function openRestoreSheet() {
+  openSheet('バックアップから復元', `
+    <form id="backup-restore-form">
+      <label class="file-pick-label" style="margin-bottom:12px">
+        ${icon('upload', 'sm')}
+        <span id="restore-file-name">JSONファイルを選択する</span>
+        <input id="restore-file-input" type="file" accept=".json,application/json,text/plain">
+      </label>
+      <label class="field">
+        <span>または引き継ぎテキストを貼り付け</span>
+        <textarea id="restore-textarea" name="backup" class="sheet-textarea" placeholder='{"app":"uma-points",...}'></textarea>
+      </label>
+      <p class="error" id="dialog-error" hidden></p>
+      <div class="actions-row" style="margin-top:14px">
+        <button type="button" class="btn-secondary" data-sheet-close>キャンセル</button>
+        <button type="submit" class="btn-primary">確認して復元</button>
+      </div>
+    </form>
+  `, async form => {
+    const raw = String(new FormData(form).get('backup') || '');
+    const parsed = parseBackupText(raw);
+    const { orders, tickets, settlements, assistRaces } = parsed.summary;
+    const msg = `残高 ${pt(balance(parsed.state))}・購入 ${orders}件・紙馬券 ${tickets}枚・精算 ${settlements}件${assistRaces ? `・馬名メモ ${assistRaces}レース` : ''} を復元します。現在の端末データは上書きされます。`;
+    closeSheet();
+    if (!await ask('バックアップから復元しますか？', msg, '復元する', true)) return;
+    await saving;
+    const updated = await store.update(s => {
+      Object.keys(s).forEach(k => delete s[k]);
+      Object.assign(s, clone(parsed.state));
+      calendarMigration(s);
+    });
+    state = updated.state;
+    replaceAllRaceAssist(parsed.assist);
+    ui.compose = null;
+    ui.checkout = null;
+    ui.issuing = null;
+    animationContext = null;
+    render();
+    toast('バックアップを復元しました');
+  });
+}
+
+function downloadBackupJSON() {
+  const payload = createBackupObject(state, exportAllRaceAssist());
+  const json = JSON.stringify(payload);
+  const blob = new Blob([json], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `uma-points-backup-${jpDay(Date.now())}.json`;
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
+async function copyBackupText() {
+  const payload = createBackupObject(state, exportAllRaceAssist());
+  const json = JSON.stringify(payload);
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(json);
+    return true;
+  }
+  const ta = document.createElement('textarea');
+  ta.value = json;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.append(ta);
+  ta.select();
+  const ok = document.execCommand?.('copy');
+  ta.remove();
+  return Boolean(ok);
+}
+
+async function shareAppURL() {
+  const url = `${location.origin}${location.pathname}`;
+  const title = 'うまポイント';
+  const text = '現金なし・登録不要で遊べる無料競馬シミュレーター。本物風マークシートと馬名入り紙馬券で予想＆収支管理！';
+  if (navigator.share) {
+    try { await navigator.share({ title, text, url }); return 'shared'; }
+    catch (error) { if (error.name === 'AbortError') return 'cancelled'; }
+  }
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(url);
+    return 'copied';
+  }
+  const ta = document.createElement('textarea');
+  ta.value = url;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.append(ta);
+  ta.select();
+  document.execCommand?.('copy');
+  ta.remove();
+  return 'copied';
+}
+
 /* ==========================================================================
    Purchase Execution & Hold-to-Confirm
    ========================================================================== */
@@ -2045,8 +2328,9 @@ async function buy() {
     const first = issued[0];
     const total = sum(order.lines.map(l => l.stake));
     ui.checkout = null;
-    ui.issuing = { scope: first.scope, ticketIds: issued.map(t => t.id), total };
-    go('issuing');
+    ui.issuing = { scope: first.scope, ticketIds: issued.map(t => t.id), total, index: 0 };
+    ui.navStack = ['purchased'];
+    go('issuing', { replace: true });
   } catch (error) {
     errorMessage(error);
     if (button) button.disabled = false;
@@ -2092,10 +2376,14 @@ document.addEventListener('compositionend', event => {
   const target = event.target;
   if (target?.id === 'race-search') {
     ui.raceSearch = target.value;
+    const clearBtn = $('#race-search-clear');
+    if (clearBtn) clearBtn.hidden = !target.value;
     const list = $('#races-list');
     if (list) list.innerHTML = renderRacesListHTML();
   } else if (target?.id === 'history-search') {
     ui.history.search = target.value;
+    const clearBtn = $('#history-search-clear');
+    if (clearBtn) clearBtn.hidden = !target.value;
     const list = $('#history-list');
     if (list) list.innerHTML = renderHistoryListHTML();
   }
@@ -2109,6 +2397,13 @@ document.addEventListener('click', async event => {
   try {
     if (action === 'back') { await goBack(target.dataset.fallback || 'races'); return; }
     if (action === 'theme') { setTheme(target.dataset.value); render(); return; }
+    if (action === 'dismiss-welcome') { dismissWelcome(); $('#welcome-card')?.remove(); return; }
+    if (action === 'issuing-step') {
+      if (!ui.issuing) return;
+      ui.issuing.index = Math.max(0, Math.min((ui.issuing.index || 0) + Number(target.dataset.delta), ui.issuing.ticketIds.length - 1));
+      render();
+      return;
+    }
 
     /* Races Controls */
     if (action === 'week-step') {
@@ -2248,9 +2543,14 @@ document.addEventListener('click', async event => {
       if (wasSelected) {
         c.groups[c.active] = selected.filter(v => v !== n);
       } else {
-        const singleSlot = c.method === 'normal' && TYPES[c.kind].size > 1;
+        const size = TYPES[c.kind].size;
+        const isAxisSlot = ['wheel', 'multi'].includes(c.method) && c.active === 0;
+        const singleSlot = (c.method === 'normal' && size > 1) || (isAxisSlot && size === 2);
+        if (isAxisSlot && size > 2 && selected.length >= size - 1) {
+          toast(`軸は${size - 1}頭までです。「相手」欄に切り替えてください`);
+          return;
+        }
         c.groups[c.active] = (singleSlot ? [n] : [...selected, n]).sort((a, b) => a - b);
-        // Auto-advance to next empty slot in Normal multi-leg bets for fast pegcil marking!
         const gCount = groupCount(c);
         if (singleSlot && c.active + 1 < gCount && c.groups[c.active + 1].length === 0) {
           c.active++;
@@ -2260,7 +2560,14 @@ document.addEventListener('click', async event => {
       return;
     }
     if (action === 'compose-clear') {
-      ui.compose.groups[ui.compose.active] = [];
+      const c = ui.compose;
+      if (c.groups[c.active].length) {
+        c.groups[c.active] = [];
+      } else if (c.groups.some(g => g.length)) {
+        c.groups = [[], [], [], [], []];
+        c.active = 0;
+        toast('すべてのマークを消去しました');
+      }
       syncComposeUI();
       return;
     }
@@ -2287,6 +2594,25 @@ document.addEventListener('click', async event => {
     }
 
     /* Cart Controls */
+    if (action === 'cart-add-more') {
+      const raceId = target.dataset.raceId;
+      if (ui.compose?.key === raceId) {
+        ui.compose.groups = [[], [], [], [], []];
+        ui.compose.active = 0;
+      }
+      go(`compose/${raceId}`);
+      return;
+    }
+    if (action === 'draft-clear-all') {
+      if (!state.drafts.length) return;
+      if (!await ask('購入予定をすべて削除しますか？', `購入予定の ${state.drafts.length}点をすべて削除します。`, 'すべて削除', true)) return;
+      const ids = state.drafts.map(d => d.id);
+      for (let i = 0; i < ids.length; i++) {
+        await run('draftDelete', { id: ids[i] }, i === ids.length - 1);
+      }
+      toast('購入予定をすべて削除しました');
+      return;
+    }
     if (action === 'draft-delete') { await run('draftDelete', { id }); return; }
     if (action === 'stake-step') {
       const d = state.drafts.find(x => x.id === id);
@@ -2379,6 +2705,9 @@ document.addEventListener('click', async event => {
       }).then(res => { state = res.state; });
       render();
       toast(wins ? `的中 ${wins}点・不的中 ${losses}点を自動判定しました${skipped ? `（手動確認 ${skipped}点）` : ''}` : `全${losses}点を不的中に判定しました${skipped ? `（手動確認 ${skipped}点）` : ''}`);
+      if (wins > 0) {
+        setTimeout(() => $('.payout-calc-box')?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 80);
+      }
       return;
     }
 
@@ -2419,7 +2748,8 @@ document.addEventListener('click', async event => {
       const receipt = await run('settle', { scope: key, baseVersion: d.baseVersion, token: ui.settlementToken }, false);
       if (receipt.first && receipt.winningIds.length) {
         animationContext = { receipt, scope: key, index: 0, paidSoFar: 0, ingesting: false };
-        go('machine');
+        ui.navStack = ui.navStack.some(r => r.startsWith('history')) ? ['history'] : ['purchased'];
+        go('machine', { replace: true });
       } else {
         render();
         toast('精算と残高を保存しました');
@@ -2432,17 +2762,35 @@ document.addEventListener('click', async event => {
       const winningIds = scopeTickets(state, key).filter(t => t.lines.some(l => result.inputs[l.id]?.judgment === 'win')).map(t => t.id);
       if (!winningIds.length) return;
       animationContext = { receipt: { total: result.total, winningIds }, scope: key, index: 0, paidSoFar: 0, ingesting: false };
-      go('machine');
+      go('machine', { replace: true });
       return;
     }
     if (action === 'machine-insert') { triggerMachineInsert(); return; }
     if (action === 'share-ticket') {
+      const ticket = state.tickets.find(t => t.id === id);
+      if (!ticket) return;
+      openTicketImageSheet(ticket, Number(target.dataset.page));
+      return;
+    }
+    if (action === 'native-share-ticket') {
       target.disabled = true;
       try {
         const ticket = state.tickets.find(t => t.id === id);
-        const status = await shareTicket(ticket, Number(target.dataset.page), ticketHorses(ticket));
-        if (status === 'downloaded') toast('券面PNGを保存しました');
+        if (!ticket) return;
+        const page = Number(target.dataset.page);
+        const status = await shareTicket(ticket, page, ticketHorses(ticket));
+        if (status === 'fallback') {
+          await downloadTicketPNG(ticket, page, ticketHorses(ticket));
+          toast('紙馬券PNGを保存しました');
+        }
       } finally { target.disabled = false; }
+      return;
+    }
+    if (action === 'download-ticket-png') {
+      const ticket = state.tickets.find(t => t.id === id);
+      if (!ticket) return;
+      await downloadTicketPNG(ticket, Number(target.dataset.page), ticketHorses(ticket));
+      toast('紙馬券PNGを保存しました');
       return;
     }
     if (action === 'machine-skip') {
@@ -2470,9 +2818,42 @@ document.addEventListener('click', async event => {
     if (action === 'analysis-dimension') { ui.analysis.dimension = target.dataset.value; render(); return; }
 
     /* Settings Controls */
+    if (action === 'open-guide-sheet') { openGuideSheet(); return; }
+    if (action === 'share-app') {
+      const res = await shareAppURL();
+      if (res === 'copied') toast('アプリのURLをコピーしました');
+      return;
+    }
+    if (action === 'open-backup-sheet') { openBackupSheet(); return; }
+    if (action === 'backup-download') {
+      downloadBackupJSON();
+      closeSheet();
+      toast('バックアップJSONを保存しました');
+      return;
+    }
+    if (action === 'backup-copy') {
+      const ok = await copyBackupText();
+      closeSheet();
+      toast(ok ? '引き継ぎテキストをコピーしました' : 'コピーできませんでした。ファイル保存をお試しください');
+      return;
+    }
+    if (action === 'open-restore-sheet') { openRestoreSheet(); return; }
     if (action === 'persist') {
       const ok = await navigator.storage?.persist?.();
-      toast(ok ? '保存データの保持が許可されました' : 'ブラウザ側で自動保証はできません。サイトデータを消さずご利用ください');
+      ui.persistGranted = Boolean(ok);
+      render();
+      toast(ok ? '端末データの保護が有効になりました' : 'ブラウザ側で自動管理されます。サイトデータを消さずご利用ください');
+      return;
+    }
+    if (action === 'check-update') {
+      if (!workerRegistration) { toast('最新バージョンを利用中です'); return; }
+      await workerRegistration.update();
+      if (workerRegistration.waiting) {
+        render();
+        toast('新しいバージョンがあります。「更新して再読み込み」を押してください');
+      } else {
+        toast('最新バージョンを利用中です');
+      }
       return;
     }
     if (action === 'update-app') {
@@ -2482,8 +2863,8 @@ document.addEventListener('click', async event => {
       return;
     }
     if (action === 'reset-first') {
-      if (!await ask('全データを初期化しますか？', '購入・精算・履歴・下書き・手動レースを削除します。保存済みの画像には触れません。', '最終確認へ', true)) return;
-      if (!await ask('この操作は取り消せません', 'バックアップがないため復元できません。初期元本10,000 ptで新しく開始します。', '全データを削除して開始', true)) return;
+      if (!await ask('全データを初期化しますか？', '購入・精算・履歴・下書き・手動レース・馬名メモを削除します。保存済みの画像には触れません。', '最終確認へ', true)) return;
+      if (!await ask('この操作は取り消せません', '必要な場合は先に「バックアップを保存」してから実行してください。初期元本10,000 ptで新しく開始します。', '全データを削除して開始', true)) return;
       await saving;
       await run('reset', {}, false);
       clearAllRaceAssist();
@@ -2530,6 +2911,16 @@ document.addEventListener('change', async event => {
       render();
       return;
     }
+    if (target.id === 'restore-file-input') {
+      const file = target.files?.[0];
+      if (!file) return;
+      const text = await file.text();
+      const ta = $('#restore-textarea');
+      if (ta) ta.value = text;
+      const label = $('#restore-file-name');
+      if (label) label.textContent = `読込済み：${file.name}`;
+      return;
+    }
     if (target.id === 'analysis-anchor') { ui.analysis.anchor = target.value || jpDay(Date.now()); render(); return; }
   } catch (error) {
     errorMessage(error);
@@ -2542,6 +2933,8 @@ document.addEventListener('input', event => {
   if (target.id === 'race-search') {
     if (composingIME) return;
     ui.raceSearch = target.value;
+    const clearBtn = $('#race-search-clear');
+    if (clearBtn) clearBtn.hidden = !target.value;
     const list = $('#races-list');
     if (list) list.innerHTML = renderRacesListHTML();
     return;
@@ -2549,6 +2942,8 @@ document.addEventListener('input', event => {
   if (target.id === 'history-search') {
     if (composingIME) return;
     ui.history.search = target.value;
+    const clearBtn = $('#history-search-clear');
+    if (clearBtn) clearBtn.hidden = !target.value;
     const list = $('#history-list');
     if (list) list.innerHTML = renderHistoryListHTML();
     return;
@@ -2576,12 +2971,23 @@ document.addEventListener('input', event => {
   });
 });
 
+document.addEventListener('focusout', event => {
+  const target = event.target;
+  if (!target?.matches?.('[data-odds-line]')) return;
+  if (ui.oddsMode === 'yen100') {
+    const cleaned = normalizeDigits(target.value).replace(/[,，\s円¥￥]/g, '');
+    if (/^\d+$/.test(cleaned) && target.value !== cleaned) {
+      target.value = cleaned;
+    }
+  }
+});
+
 document.addEventListener('submit', async event => {
   const form = event.target;
   event.preventDefault();
   if (composingIME) return;
   try {
-    if (form.id === 'stake-form' || form.id === 'horse-edit-form' || form.id === 'horse-paste-form') {
+    if (form.id === 'stake-form' || form.id === 'horse-edit-form' || form.id === 'horse-paste-form' || form.id === 'backup-restore-form') {
       try { await sheetHandler?.(form); }
       catch (error) { const err = $('#dialog-error'); if (err) { err.hidden = false; err.textContent = error.message; } }
       return;
@@ -2676,6 +3082,7 @@ async function boot() {
     const migrated = await store.update(s => calendarMigration(s));
     state = migrated.state;
     await run('refresh', {}, false);
+    navigator.storage?.persisted?.().then(v => { ui.persistGranted = Boolean(v); }).catch(() => {});
     render();
     if (store.channel) {
       store.channel.onmessage = async () => {

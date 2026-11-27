@@ -1030,7 +1030,7 @@ select.control {
 .segments button {
   flex: 1;
   min-width: 0;
-  min-height: 38px;
+  min-height: 40px;
   padding: 6px 4px;
   border-radius: var(--radius-xs);
   font-size: 13px;
@@ -1066,8 +1066,8 @@ select.control {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 34px;
-  padding: 4px 10px;
+  min-height: 44px;
+  padding: 6px 12px;
   border-radius: var(--radius-xs);
   background: var(--accent-soft);
   color: var(--accent);
@@ -1496,8 +1496,8 @@ select.control {
 }
 
 .ms-sec-clear {
-  min-height: 36px;
-  padding: 4px 8px;
+  min-height: 44px;
+  padding: 6px 10px;
   font-size: 12px;
   font-weight: 600;
   color: var(--ink-secondary);
@@ -2611,8 +2611,8 @@ select.control {
 .dim-pills::-webkit-scrollbar { display: none; }
 
 .dim-pill {
-  min-height: 36px;
-  padding: 6px 12px;
+  min-height: 44px;
+  padding: 8px 14px;
   border-radius: var(--radius-xs);
   border: 1px solid var(--border-subtle);
   background: var(--bg-surface);
@@ -2747,13 +2747,14 @@ select.control {
 }
 
 .preset-chip {
-  min-height: 36px;
-  padding: 4px 10px;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 6px 11px;
   border-radius: var(--radius-xs);
   border: 1px solid var(--border-subtle);
   background: var(--bg-canvas);
   color: var(--ink-secondary);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
@@ -2978,8 +2979,8 @@ select.control {
 }
 
 .mode-toggle button {
-  min-height: 36px;
-  padding: 4px 10px;
+  min-height: 40px;
+  padding: 6px 10px;
   border-radius: 5px;
   font-size: 12px;
   font-weight: 600;
@@ -3058,8 +3059,8 @@ select.control {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-height: 38px;
-  padding: 4px 10px;
+  min-height: 44px;
+  padding: 6px 11px;
   border-radius: var(--radius-xs);
   border: 1px solid var(--border-strong);
   background: var(--bg-surface);
@@ -3080,12 +3081,12 @@ select.control {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-height: 36px;
-  padding: 4px 9px;
+  min-height: 44px;
+  padding: 6px 10px;
   border-radius: var(--radius-xs);
   background: rgba(255, 255, 255, 0.18);
   color: #f7f9f7;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   white-space: nowrap;
 }
@@ -3116,8 +3117,8 @@ select.control {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  min-height: 36px;
-  padding: 4px 8px;
+  min-height: 44px;
+  padding: 6px 10px;
   border-radius: var(--radius-xs);
   background: var(--accent-soft);
   color: var(--accent);
@@ -3286,12 +3287,217 @@ select.control {
 }
 
 /* ==========================================================================
-   Toast (Top Pill — Never covers bottom actions!), Dialog & Bottom Sheet
+   Public Launch Polish: Welcome Card, Other-Slot Mark, Pager, Settings & Sheets
+   ========================================================================== */
+
+.welcome-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-md);
+  padding: var(--space-4);
+  margin-bottom: var(--space-4);
+  box-shadow: var(--shadow-sm);
+}
+
+.welcome-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-bottom: 10px;
+}
+
+.welcome-head h2 {
+  font-size: 17px;
+  font-weight: 700;
+  margin-top: 6px;
+  letter-spacing: -0.01em;
+}
+
+.welcome-close {
+  min-width: 44px;
+  min-height: 44px;
+  margin: -8px -8px 0 0;
+  display: grid;
+  place-items: center;
+  border-radius: 99px;
+  color: var(--ink-tertiary);
+}
+
+.welcome-steps {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--ink-secondary);
+}
+
+.welcome-steps li + li { margin-top: 2px; }
+.welcome-steps strong { color: var(--ink-primary); font-weight: 600; }
+
+.welcome-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.welcome-foot button {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Marksheet indicator for numbers picked in another slot (e.g. Axis / 1st) */
+.num-cell.is-other-picked:not([aria-pressed="true"])::after {
+  content: "";
+  position: absolute;
+  top: 4px;
+  right: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 99px;
+  background: var(--accent);
+  box-shadow: 0 0 0 1.5px var(--ms-paper);
+  pointer-events: none;
+}
+
+.num-cell.is-other-picked:not([aria-pressed="true"]) .ms-num-oval {
+  border-style: dashed;
+  border-color: var(--accent);
+}
+
+/* Multi-ticket switcher on Issuing screen */
+.issuing-pager {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.issuing-pager-label {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Settings footnote & Legal block */
+.settings-footnote {
+  margin: 8px 4px 0;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--ink-tertiary);
+}
+
+.legal-body {
+  padding: 12px var(--space-4) 14px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--ink-secondary);
+}
+
+.legal-body ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.legal-body li + li { margin-top: 6px; }
+
+/* Ticket PNG Preview & Guide / Backup Sheets */
+.ticket-preview-wrap {
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 10px;
+  text-align: center;
+  margin-bottom: var(--space-3);
+}
+
+.ticket-preview-img {
+  display: block;
+  width: 100%;
+  max-width: 380px;
+  height: auto;
+  margin: 0 auto;
+  border-radius: 4px;
+  box-shadow: var(--shadow-sm);
+}
+
+.guide-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-bottom: var(--space-4);
+}
+
+.guide-step {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-canvas);
+  border: 1px solid var(--border-subtle);
+}
+
+.guide-num {
+  width: 24px;
+  height: 24px;
+  border-radius: 99px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 12px;
+  font-weight: 700;
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.guide-step strong { display: block; font-size: 14px; margin-bottom: 2px; }
+.guide-step p { font-size: 12px; color: var(--ink-secondary); line-height: 1.5; }
+
+.file-pick-label {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 46px;
+  padding: 10px var(--space-4);
+  border-radius: var(--radius-sm);
+  border: 1.5px dashed var(--accent-border);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  text-align: center;
+}
+
+.file-pick-label input[type="file"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+}
+
+.search-clear[hidden] { display: none; }
+
+/* ==========================================================================
+   Toast (Below Header — Never covers header title or bottom actions!), Dialog & Bottom Sheet
    ========================================================================== */
 
 #toast {
   position: fixed;
-  top: calc(var(--safe-top) + 7px);
+  top: calc(var(--safe-top) + var(--header-height) + 8px);
   left: 50%;
   transform: translate(-50%, -8px);
   background: #1d2923;
@@ -3299,7 +3505,7 @@ select.control {
   border: 1px solid rgba(255, 255, 255, 0.14);
   z-index: 60;
   max-width: calc(100vw - 32px);
-  padding: 7px 14px;
+  padding: 8px 16px;
   font-size: 12px;
   font-weight: 600;
   border-radius: 99px;

@@ -298,23 +298,36 @@ export function ticketCanvas(ticket, page = 0, scale = 2, horses = null) {
   return canvas;
 }
 
-export async function shareTicket(ticket, page = 0, horses = null) {
+export function ticketDataURL(ticket, page = 0, scale = 3, horses = null) {
+  return ticketCanvas(ticket, page, scale, horses).toDataURL('image/png');
+}
+
+export async function downloadTicketPNG(ticket, page = 0, horses = null) {
   const canvas = ticketCanvas(ticket, page, 3, horses);
   const blob = await new Promise((resolve, reject) =>
     canvas.toBlob(b => b ? resolve(b) : reject(new Error('画像を作成できません。')), 'image/png')
   );
-  const file = new File([blob], `紙馬券-${ticket.races[0].date}-${page + 1}.png`, { type: 'image/png' });
-  if (navigator.canShare?.({ files: [file] }) && navigator.share) {
-    try { await navigator.share({ files: [file], title: '紙馬券' }); return 'shared'; }
-    catch (error) { if (error.name === 'AbortError') return 'cancelled'; }
-  }
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
-  link.download = file.name;
+  link.download = `紙馬券-${ticket.races[0].date}-${page + 1}.png`;
   document.body.append(link);
   link.click();
   link.remove();
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
   return 'downloaded';
+}
+
+export async function shareTicket(ticket, page = 0, horses = null) {
+  const canvas = ticketCanvas(ticket, page, 3, horses);
+  const blob = await new Promise((resolve, reject) =>
+    canvas.toBlob(b => b ? resolve(b) : reject(new Error('画像を作成できません。')), 'image/png')
+  );
+  const filename = `紙馬券-${ticket.races[0].date}-${page + 1}.png`;
+  const file = new File([blob], filename, { type: 'image/png' });
+  if (navigator.canShare?.({ files: [file] }) && navigator.share) {
+    try { await navigator.share({ files: [file], title: 'うまポイント 紙馬券' }); return 'shared'; }
+    catch (error) { if (error.name === 'AbortError') return 'cancelled'; }
+  }
+  return 'fallback';
 }

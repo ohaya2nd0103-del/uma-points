@@ -1,5 +1,6 @@
-// レース補助機能（出走馬名メモ・出馬表テキスト自動取込・確定着順からの自動的中判定）
+// レース補助機能（出走馬名メモ・出馬表テキスト自動取込・確定着順からの自動的中判定・バックアップ検証）
 // IndexedDBの取引スキーマ(schema:1)を変更せず、馬名メモと確定着順を独立管理する。
+import { assertState, clone } from './core.js';
 
 const STORAGE_KEY = 'uma-points-race-assist-v1';
 
@@ -185,6 +186,87 @@ export function saveRaceFinish(raceId, finish) {
 
 export function clearAllRaceAssist() {
   try { localStorage.removeItem(STORAGE_KEY); } catch {}
+}
+
+function sanitizeAssistMap(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out = {};
+  for (const [raceId, entry] of Object.entries(raw)) {
+    if (!raceId || !entry || typeof entry !== 'object') continue;
+    const horses = {};
+    if (entry.horses && typeof entry.horses === 'object') {
+      for (const [k, v] of Object.entries(entry.horses)) {
+        const num = Number(k);
+        const name = String(v ?? '').trim().slice(0, 26);
+        if (Number.isInteger(num) && num >= 1 && num <= 30 && name) horses[num] = name;
+      }
+    }
+    let finish = null;
+    if (entry.finish && typeof entry.finish === 'object') {
+      const toNum = x => { const n = Number(x); return Number.isInteger(n) && n >= 1 && n <= 30 ? n : null; };
+      const f1 = toNum(entry.finish.first), f2 = toNum(entry.finish.second), f3 = toNum(entry.finish.third);
+      const cancelled = Array.isArray(entry.finish.cancelled) ? entry.finish.cancelled.map(toNum).filter(Boolean) : [];
+      if (f1 || f2 || f3 || cancelled.length) finish = { first: f1, second: f2, third: f3, cancelled };
+    }
+    if (Object.keys(horses).length || finish) out[raceId] = { horses, finish };
+  }
+  return out;
+}
+
+export function exportAllRaceAssist() {
+  return sanitizeAssistMap(readStore());
+}
+
+export function replaceAllRaceAssist(data) {
+  const clean = sanitizeAssistMap(data);
+  writeStore(clean);
+  return clean;
+}
+
+export function createBackupObject(state, assist = null) {
+  const copy = clone(state);
+  assertState(copy);
+  return {
+    app: 'uma-points',
+    format: 1,
+    exportedAt: new Date().toISOString(),
+    state: copy,
+    assist: sanitizeAssistMap(assist ?? exportAllRaceAssist())
+  };
+}
+
+export function parseBackupText(rawText) {
+  const text = String(rawText ?? '').trim();
+  if (!text) throw new Error('バックアップデータが入力されていません。');
+  let parsed;
+  try { parsed = JSON.parse(text); }
+  catch { throw new Error('バックアップの形式が正しくありません（JSONとして読み込めません）。'); }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('バックアップの形式が正しくありません。');
+  }
+  let rawState;
+  let rawAssist = {};
+  if (parsed.app === 'uma-points' && parsed.state) {
+    rawState = parsed.state;
+    rawAssist = parsed.assist || {};
+  } else if (parsed.schema === 1 && Array.isArray(parsed.ledger)) {
+    rawState = parsed;
+  } else {
+    throw new Error('うまポイントのバックアップデータではありません。');
+  }
+  const nextState = clone(rawState);
+  assertState(nextState);
+  const assist = sanitizeAssistMap(rawAssist);
+  return {
+    state: nextState,
+    assist,
+    summary: {
+      orders: nextState.orders.length,
+      tickets: nextState.tickets.length,
+      settlements: Object.keys(nextState.settlements).length,
+      assistRaces: Object.keys(assist).length
+    }
+  };
 }
 
 export function horseLabel(horses, num) {
